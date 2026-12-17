@@ -41,6 +41,7 @@ import (
 	"github.com/runatlantis/atlantis/server/core/drift"
 	"github.com/runatlantis/atlantis/server/core/redis"
 	"github.com/runatlantis/atlantis/server/core/terraform/tfclient"
+	"github.com/runatlantis/atlantis/server/core/verifiedhuman"
 	"github.com/runatlantis/atlantis/server/jobs"
 	"github.com/runatlantis/atlantis/server/metrics"
 	"github.com/runatlantis/atlantis/server/scheduled"
@@ -123,6 +124,7 @@ type Server struct {
 	WebAuthentication              bool
 	WebUsername                    string
 	WebPassword                    string
+	VerifiedHuman                  *verifiedhuman.Service
 	ProjectCmdOutputHandler        jobs.ProjectCommandOutputHandler
 	ScheduledExecutorService       *scheduled.ExecutorService
 	DisableGlobalApplyLock         bool
@@ -936,6 +938,31 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		userConfig.DisableAutomergeLabel,
 	)
 
+	var verifiedHuman *verifiedhuman.Service
+	if userConfig.VerifiedHumanUsers != "" {
+		users, err := verifiedhuman.ParseUsers(userConfig.VerifiedHumanUsers)
+		if err != nil {
+			return nil, fmt.Errorf("parsing --verified-human-users: %w", err)
+		}
+		var admins []string
+		for a := range strings.SplitSeq(userConfig.VerifiedHumanAdmins, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				admins = append(admins, a)
+			}
+		}
+		verifiedHuman, err = verifiedhuman.NewService(verifiedhuman.Config{
+			DataDir: userConfig.DataDir,
+			SiteURL: parsedURL,
+			Users:   users,
+			Admins:  admins,
+			ALBARN:  userConfig.VerifiedHumanALBARN,
+		})
+		if err != nil {
+			return nil, err
+		}
+		applyCommandRunner.VerifiedHumanGate = verifiedHuman
+	}
+
 	approvePoliciesCommandRunner := events.NewApprovePoliciesCommandRunner(
 		commitStatusUpdater,
 		projectCommandBuilder,
@@ -1185,6 +1212,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		WebAuthentication:              userConfig.WebBasicAuth,
 		WebUsername:                    userConfig.WebUsername,
 		WebPassword:                    userConfig.WebPassword,
+		VerifiedHuman:                  verifiedHuman,
 		ScheduledExecutorService:       scheduledExecutorService,
 		EnableProfilingAPI:             userConfig.EnableProfilingAPI,
 		Experiments:                    slices.Clone(userConfig.Experiments),
@@ -1235,6 +1263,9 @@ func (s *Server) SetupRoutes() {
 	r, ok := s.StatsReporter.(prometheus.Reporter)
 	if ok {
 		s.Router.Handle(s.CommandRunner.GlobalCfg.Metrics.Prometheus.Endpoint, r.HTTPHandler())
+	}
+	if s.VerifiedHuman != nil {
+		s.VerifiedHuman.RegisterRoutes(s.Router)
 	}
 	if !s.DisableGlobalApplyLock {
 		s.Router.HandleFunc("/apply/lock", s.LocksController.LockApply).Methods("POST").Queries()

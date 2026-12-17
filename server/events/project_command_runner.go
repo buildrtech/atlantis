@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/runatlantis/atlantis/server/core/config/raw"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/runtime"
 	"github.com/runatlantis/atlantis/server/events/command"
@@ -1030,6 +1032,14 @@ func (p *DefaultProjectCommandRunner) doApply(ctx command.ProjectContext) (apply
 				ctx.ExpectedPlanHash = planHash
 			}
 		}
+	}
+
+	// The key approval names a plan hash. The apply step refuses any file
+	// whose hash differs from ExpectedPlanHash, so requiring the two hashes to
+	// match ties the key tap to the bytes Terraform applies.
+	if ctx.CommandName == command.Apply && slices.Contains(ctx.ApplyRequirements, raw.VerifiedHumanRequirement) &&
+		(ctx.ExpectedPlanHash == "" || ctx.ExpectedPlanHash != ctx.VerifiedHumanPlanHash) {
+		return "", "", "The plan approved with a security key is not the plan Atlantis would apply. Comment `atlantis apply` to approve the current plan.", nil
 	}
 
 	if p.ApplyPlanValidator != nil {

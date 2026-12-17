@@ -23,6 +23,10 @@ const (
 	ApprovedRequirement   = "approved"
 	MergeableRequirement  = "mergeable"
 	UnDivergedRequirement = "undiverged"
+	// VerifiedHumanRequirement makes every apply wait until the commenter
+	// approves the exact plans with a WebAuthn passkey or security key. It is
+	// only valid as an apply requirement.
+	VerifiedHumanRequirement = "verified_human"
 )
 
 // terraformProjectIndicators are configuration files that suggest a directory
@@ -265,8 +269,8 @@ func validPlanReq(value any) error {
 func validApplyReq(value any) error {
 	reqs := value.([]string)
 	for _, r := range reqs {
-		if r != ApprovedRequirement && r != MergeableRequirement && r != UnDivergedRequirement {
-			return fmt.Errorf("%q is not a valid apply_requirement, only %q, %q and %q are supported", r, ApprovedRequirement, MergeableRequirement, UnDivergedRequirement)
+		if r != ApprovedRequirement && r != MergeableRequirement && r != UnDivergedRequirement && r != VerifiedHumanRequirement {
+			return fmt.Errorf("%q is not a valid apply_requirement, only %q, %q, %q and %q are supported", r, ApprovedRequirement, MergeableRequirement, UnDivergedRequirement, VerifiedHumanRequirement)
 		}
 	}
 	return nil

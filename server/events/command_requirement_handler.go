@@ -145,6 +145,16 @@ func (a *DefaultCommandRequirementHandler) validateCommandRequirement(repoDir st
 			if diverged {
 				return fmt.Sprintf("Default branch must be rebased onto pull request before running %s.", cmd), nil
 			}
+		case raw.VerifiedHumanRequirement:
+			// Only a comment-driven apply can carry a key approval. Every
+			// other path that checks apply requirements, such as `state rm`,
+			// the API, and drift remediation, fails closed.
+			if cmd != command.Apply {
+				return fmt.Sprintf("Projects that require a verified human can't run %s.", cmd), nil
+			}
+			if ctx.VerifiedHumanPlanHash == "" {
+				return "This project requires a verified human: comment `atlantis apply` and approve the plan with your security key.", nil
+			}
 		}
 	}
 	// Passed all requirements configured.

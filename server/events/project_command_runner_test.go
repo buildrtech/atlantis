@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/go-version"
 	. "github.com/petergtz/pegomock/v4"
 	"github.com/runatlantis/atlantis/server/core/boltdb"
+	"github.com/runatlantis/atlantis/server/core/config/raw"
 	"github.com/runatlantis/atlantis/server/core/config/valid"
 	"github.com/runatlantis/atlantis/server/core/runtime"
 	"github.com/runatlantis/atlantis/server/core/terraform"
@@ -1169,6 +1170,66 @@ func TestProjectCommandRunner_ApplyRevalidatesPlanUnderLock(t *testing.T) {
 	Equals(t, "apply", res.ApplySuccess)
 	Assert(t, validator.called, "expected apply plan validator to run")
 	mockApply.VerifyWasCalledOnce().Run(ctx, nil, repoDir, map[string]string{})
+}
+
+// A key approval names a plan hash; apply must run only the plan file with
+// that hash, whatever passed the requirement check earlier.
+func TestProjectCommandRunner_VerifiedHumanApprovalMustMatchAppliedPlan(t *testing.T) {
+	for name, tc := range map[string]struct {
+		approved  string
+		wantApply bool
+	}{
+		"approved hash matches":     {approved: "aaaa", wantApply: true},
+		"approved a different plan": {approved: "bbbb"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			RegisterMockTestingT(t)
+			mockApply := mocks.NewMockStepRunner()
+			mockWorkingDir := mocks.NewMockWorkingDir()
+			mockLocker := mocks.NewMockProjectLocker()
+			workingDirLocker := &trackingWorkingDirLocker{}
+			runner := &events.DefaultProjectCommandRunner{
+				Locker:                    mockLocker,
+				LockURLGenerator:          mockURLGenerator{},
+				ApplyStepRunner:           mockApply,
+				WorkingDir:                mockWorkingDir,
+				WorkingDirLocker:          workingDirLocker,
+				CommandRequirementHandler: &events.DefaultCommandRequirementHandler{WorkingDir: mockWorkingDir},
+				ApplyPlanValidator:        &assertLockedApplyPlanValidator{t: t, locker: workingDirLocker},
+			}
+			repoDir := t.TempDir()
+			ctx := command.ProjectContext{
+				Log:                   logging.NewNoopLogger(t),
+				CommandName:           command.Apply,
+				Steps:                 valid.DefaultApplyStage.Steps,
+				Workspace:             "default",
+				RepoRelDir:            ".",
+				ApplyRequirements:     []string{raw.VerifiedHumanRequirement},
+				ExpectedPlanHash:      "aaaa",
+				VerifiedHumanPlanHash: tc.approved,
+				Pull: models.PullRequest{
+					Num:      1,
+					BaseRepo: models.Repo{FullName: "runatlantis/atlantis"},
+				},
+			}
+			When(mockWorkingDir.GetWorkingDir(ctx.Pull.BaseRepo, ctx.Pull, ctx.Workspace)).ThenReturn(repoDir, nil)
+			When(mockWorkingDir.GitReadLock(ctx.Pull.BaseRepo, ctx.Pull, ctx.Workspace)).ThenReturn(func() {})
+			When(mockLocker.TryLock(Any[logging.SimpleLogging](), Eq(ctx.Pull), Any[models.User](), Eq(ctx.Workspace), Any[models.Project](), AnyBool())).
+				ThenReturn(&events.TryLockResponse{LockAcquired: true, LockKey: "lock-key"}, nil)
+			When(mockApply.Run(ctx, nil, repoDir, map[string]string{})).ThenReturn("apply", nil)
+
+			res := runner.Apply(ctx)
+
+			Ok(t, res.Error)
+			if tc.wantApply {
+				Equals(t, "apply", res.ApplySuccess)
+				mockApply.VerifyWasCalledOnce().Run(ctx, nil, repoDir, map[string]string{})
+			} else {
+				Assert(t, strings.Contains(res.Failure, "approved with a security key is not the plan"), "got failure %q", res.Failure)
+				mockApply.VerifyWasCalled(Never()).Run(Any[command.ProjectContext](), Any[[]string](), Any[string](), Any[map[string]string]())
+			}
+		})
+	}
 }
 
 func TestProjectCommandRunner_ApplyRevalidatesImmediatelyBeforeApplyStep(t *testing.T) {

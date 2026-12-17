@@ -147,6 +147,9 @@ type UserConfig struct {
 	WebPassword                string          `mapstructure:"web-password"`
 	WriteGitCreds              bool            `mapstructure:"write-git-creds"`
 	WebsocketCheckOrigin       bool            `mapstructure:"websocket-check-origin"`
+	VerifiedHumanUsers         string          `mapstructure:"verified-human-users"`
+	VerifiedHumanAdmins        string          `mapstructure:"verified-human-admins"`
+	VerifiedHumanALBARN        string          `mapstructure:"verified-human-alb-arn"`
 	UseTFPluginCache           bool            `mapstructure:"use-tf-plugin-cache"`
 
 	// Experiments grants server-only permissions for experimental settings and routes.

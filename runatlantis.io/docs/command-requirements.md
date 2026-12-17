@@ -299,6 +299,39 @@ monorepo/
 * After PR created, someone merges changes to `project2/main.tf`
 * The `undiverged` requirement for project1 **passes** because the base branch change only affected `project2/`
 
+### Verified Human
+
+Hold every apply until the person who commented `atlantis apply` approves the exact plans with a
+WebAuthn passkey or security key that checks their PIN or biometric. `verified_human` is only valid in
+`apply_requirements`.
+
+#### Usage
+
+```yaml
+repos:
+- id: /.*/
+  apply_requirements: [mergeable, undiverged, verified_human]
+```
+
+The server also needs [`--verified-human-users`](server-configuration.md#verified-human-users),
+[`--verified-human-admins`](server-configuration.md#verified-human-admins), and
+[`--verified-human-alb-arn`](server-configuration.md#verified-human-alb-arn). People register keys at
+`/verified-human/keys`.
+
+#### Meaning
+
+After the other requirements pass, Atlantis comments a link to an approval page and waits up to 15 minutes.
+The page shows the pull request, commit, and each project's change summary and plan hash. The key signs a
+challenge derived from the repository, pull request, head commit, commenter, and every project's recorded plan
+hash, so it approves those plan files and nothing else. Atlantis then applies without another comment, and only
+if each plan file's hash still equals the hash the key signed. A new plan, a push, a second use, or expiry voids
+the approval. Atlantis keeps each approval, including the raw signed assertion, in `verified-human.db` in the
+data directory.
+
+Applies from the API and drift remediation, and `state rm`, fail on projects with this requirement, because
+only a comment can carry a key approval. Approvals waiting when Atlantis restarts are lost; comment
+`atlantis apply` again.
+
 ## Setting Command Requirements
 
 As mentioned above, you can set command requirements via flags, in `repos.yaml`, or in `atlantis.yaml` if `repos.yaml`

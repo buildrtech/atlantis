@@ -469,6 +469,7 @@ func (b *BoltDB) UpdatePullWithResults(pull models.PullRequest, newResults []com
 						res.ProjectName == proj.ProjectName {
 
 						proj.Status = res.PlanStatus()
+						proj.PlanSummary = res.PlanSummaryAfterMerge(proj.PlanSummary)
 						proj.PlanHash = res.PlanHashAfterMerge(proj.PlanHash)
 
 						// Updating only policy sets which are included in results; keeping the rest.
@@ -638,6 +639,7 @@ func (b *BoltDB) projectResultToProject(p command.ProjectResult) models.ProjectS
 		PolicyStatus: p.PolicyStatus(),
 		Status:       p.PlanStatus(),
 		PlanHash:     p.PlanHashAfterMerge(""),
+		PlanSummary:  p.PlanSummaryAfterMerge(""),
 	}
 }
 

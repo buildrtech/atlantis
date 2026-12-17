@@ -523,6 +523,7 @@ func (r *RedisDB) UpdatePullWithResults(pull models.PullRequest, newResults []co
 					res.ProjectName == proj.ProjectName {
 
 					proj.Status = res.PlanStatus()
+					proj.PlanSummary = res.PlanSummaryAfterMerge(proj.PlanSummary)
 					proj.PlanHash = res.PlanHashAfterMerge(proj.PlanHash)
 
 					// Updating only policy sets which are included in results; keeping the rest.
@@ -633,6 +634,7 @@ func (r *RedisDB) projectResultToProject(p command.ProjectResult) models.Project
 		PolicyStatus: p.PolicyStatus(),
 		Status:       p.PlanStatus(),
 		PlanHash:     p.PlanHashAfterMerge(""),
+		PlanSummary:  p.PlanSummaryAfterMerge(""),
 	}
 }
 

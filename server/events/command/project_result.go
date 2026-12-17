@@ -119,6 +119,24 @@ func (p ProjectResult) PlanHashAfterMerge(existing string) string {
 	}
 }
 
+// PlanSummaryAfterMerge returns the plan summary a project's stored status
+// should carry once this result is merged into it. It follows the same rules
+// as PlanHashAfterMerge, so the summary always describes the recorded hash.
+func (p ProjectResult) PlanSummaryAfterMerge(existing string) string {
+	if p.Command == Plan {
+		if p.PlanSuccess == nil || p.Error != nil || p.Failure != "" {
+			return ""
+		}
+		return p.PlanSuccess.DiffSummary()
+	}
+	switch p.PlanStatus() {
+	case models.PassedPolicyCheckStatus, models.ErroredPolicyCheckStatus, models.ErroredApplyStatus:
+		return existing
+	default:
+		return ""
+	}
+}
+
 // IsSuccessful returns true if this project result had no errors.
 func (p ProjectResult) IsSuccessful() bool {
 	return p.PlanSuccess != nil || (p.PolicyCheckResults != nil && p.Error == nil && p.Failure == "") || p.ApplySuccess != ""

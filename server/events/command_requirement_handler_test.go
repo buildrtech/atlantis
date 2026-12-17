@@ -366,6 +366,22 @@ func TestAggregateApplyRequirements_ValidateApplyProject(t *testing.T) {
 			wantFailure: "Default branch must be rebased onto pull request before running apply.",
 			wantErr:     assert.NoError,
 		},
+		{
+			name: "fail verified human without key approval",
+			ctx: command.ProjectContext{
+				ApplyRequirements: []string{raw.VerifiedHumanRequirement},
+			},
+			wantFailure: "This project requires a verified human: comment `atlantis apply` and approve the plan with your security key.",
+			wantErr:     assert.NoError,
+		},
+		{
+			name: "pass verified human after key approval",
+			ctx: command.ProjectContext{
+				ApplyRequirements:     []string{raw.VerifiedHumanRequirement},
+				VerifiedHumanPlanHash: "aaaa",
+			},
+			wantErr: assert.NoError,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -913,6 +929,15 @@ func TestAggregateApplyRequirements_ValidateStateRmProject(t *testing.T) {
 			name:    "pass no requirements",
 			ctx:     command.ProjectContext{},
 			wantErr: assert.NoError,
+		},
+		{
+			name: "verified human blocks state rm even with a key approval",
+			ctx: command.ProjectContext{
+				ApplyRequirements:     []string{raw.VerifiedHumanRequirement},
+				VerifiedHumanPlanHash: "aaaa",
+			},
+			wantFailure: "Projects that require a verified human can't run state.",
+			wantErr:     assert.NoError,
 		},
 		{
 			name: "apply requirements gate state rm",

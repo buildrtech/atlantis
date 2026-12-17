@@ -168,6 +168,9 @@ const (
 	EnableDriftDetectionFlag         = "enable-drift-detection"
 	EnableDriftRemediationFlag       = "enable-drift-remediation"
 	WebsocketCheckOrigin             = "websocket-check-origin"
+	VerifiedHumanUsersFlag           = "verified-human-users"
+	VerifiedHumanAdminsFlag          = "verified-human-admins"
+	VerifiedHumanALBARNFlag          = "verified-human-alb-arn"
 
 	// NOTE: Must manually set these as defaults in the setDefaults function.
 	DefaultADBasicUser                  = ""
@@ -530,6 +533,16 @@ var stringFlags = map[string]stringFlag{
 			" The map key is the header name and the value is the header value (string) or values (array of string)." +
 			" For example: `{\"Authorization\":\"Bearer some-token\",\"X-Custom-Header\":[\"value1\",\"value2\"]}`.",
 		defaultValue: "",
+	},
+	VerifiedHumanUsersFlag: {
+		description: "Comma-separated email:github-login pairs of people who may approve verified_human applies with a security key." +
+			" Setting it turns on key approval, which also needs --" + VerifiedHumanALBARNFlag + ".",
+	},
+	VerifiedHumanAdminsFlag: {
+		description: "Comma-separated emails that may activate anyone's security key for verified_human applies.",
+	},
+	VerifiedHumanALBARNFlag: {
+		description: "ARN of the AWS Application Load Balancer whose OIDC sign-in names the user on key approval pages.",
 	},
 	WebUsernameFlag: {
 		description:  "Username used for Web Basic Authentication on Atlantis HTTP Middleware",
@@ -1094,6 +1107,9 @@ func (s *ServerCmd) validate(userConfig server.UserConfig) error {
 	// Check before preparing directories; NewServer also validates direct callers.
 	if err := userConfig.ValidateExperiments(); err != nil {
 		return err
+	}
+	if userConfig.VerifiedHumanUsers != "" && userConfig.VerifiedHumanALBARN == "" {
+		return fmt.Errorf("--%s requires --%s", VerifiedHumanUsersFlag, VerifiedHumanALBARNFlag)
 	}
 	userConfig.LogLevel = strings.ToLower(userConfig.LogLevel)
 	if !isValidLogLevel(userConfig.LogLevel) {
