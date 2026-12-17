@@ -12,7 +12,7 @@
 
 ## Build & Test (Always from repo root)
 
-**Prerequisites:** Go 1.26.5 (from go.mod) • Node 20+ & npm 10+ (website) • Docker • Terraform 1.11.1+ (integration tests)
+**Prerequisites:** Go 1.26.5 (from go.mod) • Node 26.15.1+ (from .node-version) & npm 10+ (website) • Docker • Terraform 1.11.1+ (integration tests)
 
 **Build:** `make build-service` → creates `./atlantis` binary (~51MB, 30-60s first run, 10s subsequent). Clean: `make clean`
 

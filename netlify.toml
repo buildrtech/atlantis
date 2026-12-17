@@ -5,7 +5,7 @@ command = "node scripts/website/fetch-history.mjs && npm ci && npm run website:b
 publish = "runatlantis.io/.vitepress/dist/"
 
 [build.environment]
-NODE_VERSION = "24"
+NODE_VERSION = "26.15.1"
 ATLANTIS_DOCS_BUILD_CONCURRENCY = "4"
 
 [[redirects]]
