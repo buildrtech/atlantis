@@ -114,6 +114,30 @@ func TestApplyCommandRunner_IsLocked(t *testing.T) {
 	}
 }
 
+// With verified-human applies on, a comment applies nothing and points to
+// the apply page.
+func TestApplyCommandRunner_VerifiedHumanRefusesCommentApply(t *testing.T) {
+	RegisterMockTestingT(t)
+	vcsClient := setup(t)
+	applyCommandRunner.VerifiedHumanApplyURL = "https://atlantis.example.com/verified-human/apply"
+	defer func() { applyCommandRunner.VerifiedHumanApplyURL = "" }()
+	modelPull := models.PullRequest{BaseRepo: testdata.GithubRepo, State: models.OpenPullState, Num: testdata.Pull.Num}
+	ctx := &command.Context{
+		User:     testdata.User,
+		Log:      logging.NewNoopLogger(t),
+		Scope:    metricstest.NewLoggingScope(t, logging.NewNoopLogger(t), "atlantis"),
+		Pull:     modelPull,
+		HeadRepo: testdata.GithubRepo,
+		Trigger:  command.CommentTrigger,
+	}
+
+	applyCommandRunner.Run(ctx, &events.CommentCommand{Name: command.Apply})
+
+	vcsClient.VerifyWasCalledOnce().CreateComment(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(modelPull.Num),
+		Eq("**Atlantis doesn't apply from comments.** Merge this pull request, then apply it with your security key at https://atlantis.example.com/verified-human/apply."), Eq("apply"))
+	projectCommandBuilder.VerifyWasCalled(Never()).BuildApplyCommands(Any[*command.Context](), Any[*events.CommentCommand]())
+}
+
 func TestApplyCommandRunner_IsSilenced(t *testing.T) {
 	logger := logging.NewNoopLogger(t)
 	RegisterMockTestingT(t)

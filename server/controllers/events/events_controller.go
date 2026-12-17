@@ -52,15 +52,19 @@ const azuredevopsTestURL = "https://fabrikam.visualstudio.com/DefaultCollection/
 // VCSEventsController handles all webhook requests which signify 'events' in the
 // VCS host, ex. GitHub.
 type VCSEventsController struct {
-	CommandRunner  events.CommandRunner  `validate:"required"`
-	PullCleaner    events.PullCleaner    `validate:"required"`
-	Logger         logging.SimpleLogging `validate:"required"`
-	Scope          tally.Scope           `validate:"required"`
-	Parser         events.EventParsing   `validate:"required"`
-	CommentParser  events.CommentParsing `validate:"required"`
-	ApplyDisabled  bool
-	EmojiReaction  string
-	ExecutableName string
+	CommandRunner events.CommandRunner `validate:"required"`
+	// MergedPullHandler, when set, runs for each merged GitHub pull request
+	// from an allowlisted repo, before Atlantis deletes the pull request's
+	// recorded plans.
+	MergedPullHandler func(logger logging.SimpleLogging, baseRepo models.Repo, pull models.PullRequest)
+	PullCleaner       events.PullCleaner    `validate:"required"`
+	Logger            logging.SimpleLogging `validate:"required"`
+	Scope             tally.Scope           `validate:"required"`
+	Parser            events.EventParsing   `validate:"required"`
+	CommentParser     events.CommentParsing `validate:"required"`
+	ApplyDisabled     bool
+	EmojiReaction     string
+	ExecutableName    string
 	// GithubWebhookSecret is the secret added to this webhook via the GitHub
 	// UI that identifies this call as coming from GitHub. If empty, no
 	// request validation is done.
@@ -561,6 +565,10 @@ func (e *VCSEventsController) HandleGithubPullRequestEvent(logger logging.Simple
 	)
 
 	logger.Info("Handling GitHub Pull Request '%s' event", pullEventType.String())
+	if pullEventType == models.ClosedPullEvent && pullEvent.GetPullRequest().GetMerged() && e.MergedPullHandler != nil &&
+		e.RepoAllowlistChecker.IsAllowlisted(baseRepo.FullName, baseRepo.VCSHost.Hostname) {
+		e.MergedPullHandler(logger, baseRepo, pull)
+	}
 	return e.handlePullRequestEvent(logger, baseRepo, headRepo, pull, user, pullEventType)
 }
 

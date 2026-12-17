@@ -6,13 +6,13 @@ package verifiedhuman
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"mime"
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/gorilla/mux"
 )
@@ -37,13 +37,16 @@ func (s *Service) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/verified-human/keys/{key}/delete", s.postJSON(func(email string, r *http.Request, _ []byte) (any, error) {
 		return map[string]any{}, s.deleteKey(email, mux.Vars(r)["key"])
 	})).Methods("POST")
-	r.HandleFunc("/verified-human/approve/{id}", s.approvePage).Methods("GET")
-	r.HandleFunc("/verified-human/approve/{id}/options", s.postJSON(func(email string, r *http.Request, _ []byte) (any, error) {
-		return s.beginApproval(email, mux.Vars(r)["id"])
+	r.HandleFunc("/verified-human/apply", s.applyListPage).Methods("GET")
+	r.HandleFunc("/verified-human/apply/{id}", s.applyPage).Methods("GET")
+	r.HandleFunc("/verified-human/apply/{id}/options", s.postJSON(func(email string, r *http.Request, _ []byte) (any, error) {
+		return s.beginApply(email, mux.Vars(r)["id"])
 	})).Methods("POST")
-	r.HandleFunc("/verified-human/approve/{id}", s.postJSON(func(email string, r *http.Request, body []byte) (any, error) {
-		_, err := s.finishApproval(email, mux.Vars(r)["id"], body)
-		return map[string]any{}, err
+	r.HandleFunc("/verified-human/apply/{id}", s.postJSON(func(email string, r *http.Request, body []byte) (any, error) {
+		return map[string]any{}, s.finishApply(email, mux.Vars(r)["id"], body)
+	})).Methods("POST")
+	r.HandleFunc("/verified-human/apply/{id}/plan", s.postJSON(func(email string, r *http.Request, _ []byte) (any, error) {
+		return map[string]any{}, s.planAgain(email, mux.Vars(r)["id"])
 	})).Methods("POST")
 }
 
@@ -125,27 +128,77 @@ func (s *Service) keysPage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Service) approvePage(w http.ResponseWriter, r *http.Request) {
+func (s *Service) applyListPage(w http.ResponseWriter, r *http.Request) {
 	email, err := s.identity(r)
 	if err != nil {
 		http.Error(w, "sign in first", http.StatusUnauthorized)
 		return
 	}
-	s.mu.Lock()
-	p := s.pending[mux.Vars(r)["id"]]
-	s.mu.Unlock()
-	if p == nil {
-		w.WriteHeader(http.StatusNotFound)
-		render(w, "approve", map[string]any{"Missing": true})
+	deps, err := s.store.deployments()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	render(w, "approve", map[string]any{
-		"ID":         p.ID,
-		"Req":        p.req,
-		"Email":      email,
-		"CanApprove": s.mayApprove(email, p.req),
-		"Expires":    p.Expires.UTC().Format(time.RFC1123),
+	// Waiting and busy projects first, then the rest by most recent change.
+	rank := map[string]int{StatePlanned: 0, StateApplying: 1, StatePlanning: 1, StateApplyFailed: 2, StatePlanFailed: 2}
+	slices.SortFunc(deps, func(a, b Deployment) int {
+		ra, oka := rank[a.State]
+		rb, okb := rank[b.State]
+		if !oka {
+			ra = 3
+		}
+		if !okb {
+			rb = 3
+		}
+		if ra != rb {
+			return ra - rb
+		}
+		return b.UpdatedAt.Compare(a.UpdatedAt)
 	})
+	waiting := 0
+	busy := false
+	for _, d := range deps {
+		if d.State == StatePlanned {
+			waiting++
+		}
+		busy = busy || d.State == StatePlanning || d.State == StateApplying
+	}
+	render(w, "list", map[string]any{"Email": email, "Deployments": deps, "Waiting": waiting, "Busy": busy})
+}
+
+func (s *Service) applyPage(w http.ResponseWriter, r *http.Request) {
+	email, err := s.identity(r)
+	if err != nil {
+		http.Error(w, "sign in first", http.StatusUnauthorized)
+		return
+	}
+	d, found, err := s.store.deployment(mux.Vars(r)["id"])
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	login, mayErr := s.loginMayApply(email, d.ID())
+	keys, _ := s.activeKeys(email)
+	render(w, "apply", map[string]any{
+		"D":        d,
+		"Email":    email,
+		"Login":    login,
+		"MayApply": mayErr == nil,
+		"Why":      strings.TrimPrefix(errText(mayErr), errForbidden.Error()+": "),
+		"HasKey":   len(keys) > 0,
+		"Busy":     d.State == StatePlanning || d.State == StateApplying,
+	})
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func render(w http.ResponseWriter, name string, data any) {
@@ -157,6 +210,30 @@ func render(w http.ResponseWriter, name string, data any) {
 	}
 }
 
+func pullURL(repo string, num int) string {
+	return fmt.Sprintf("https://github.com/%s/pull/%d", repo, num)
+}
+
+func stateLabel(state string) string {
+	switch state {
+	case StatePlanning:
+		return "Planning…"
+	case StatePlanned:
+		return "Waiting to apply"
+	case StateNoChanges:
+		return "No changes"
+	case StatePlanFailed:
+		return "Plan failed"
+	case StateApplying:
+		return "Applying…"
+	case StateApplied:
+		return "Applied"
+	case StateApplyFailed:
+		return "Apply failed"
+	}
+	return state
+}
+
 func shortSHA(s string) string {
 	if len(s) > 12 {
 		return s[:12]
@@ -164,10 +241,11 @@ func shortSHA(s string) string {
 	return s
 }
 
-var pages = template.Must(template.New("").Funcs(template.FuncMap{"short": shortSHA}).Parse(`
+var pages = template.Must(template.New("").Funcs(template.FuncMap{"short": shortSHA, "pullURL": pullURL, "label": stateLabel}).Parse(`
 {{define "head"}}<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Atlantis · {{.}}</title>
+
 <style>
 body{font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#1d2330;background:#f6f7f9;margin:0}
 main{max-width:720px;margin:0 auto;padding:32px 20px}
@@ -186,6 +264,12 @@ button:disabled{opacity:.5;cursor:default}
 input{font:inherit;padding:8px 10px;border:1px solid #c9cfd9;border-radius:6px;width:300px;max-width:100%;margin-right:8px}
 .ok{color:#18794e;font-weight:600}.warn{color:#9a5b00;font-weight:600}.err{color:#b42318}
 #status{margin-top:12px;min-height:1.5em}
+pre{font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;background:#0f1720;color:#e6edf3;padding:14px;border-radius:8px;overflow:auto;max-height:60vh;white-space:pre}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;background:#eceff3;color:#3d4656}
+.pill.planned{background:#fff4d6;color:#7a4b00}.pill.applied,.pill.no-changes{background:#dcf3e6;color:#18794e}
+.pill.plan-failed,.pill.apply-failed{background:#fde4e1;color:#b42318}.pill.planning,.pill.applying{background:#e2ebfd;color:#2457c5}
+button.secondary{background:#fff;color:#2457c5;border:1px solid #b9c9ee}
+nav{margin-bottom:20px;font-size:14px}nav a{margin-right:14px}
 </style></head><body><main>{{end}}
 
 {{define "script"}}<script>
@@ -227,43 +311,68 @@ async function run(btn, work) {
 }
 </script>{{end}}
 
-{{define "approve"}}{{template "head" "Approve apply"}}
-{{if .Missing}}
-<h1>This approval is no longer open</h1>
-<p class="sub">It expired, was already used, or Atlantis restarted. Comment <code>atlantis apply</code> on the pull request to start a new one.</p>
-{{else}}
-<h1>Approve apply</h1>
-<p class="sub">Your key will sign these exact plans. If anyone plans again or pushes a commit, this approval stops working.</p>
+{{define "nav"}}<nav><a href="/verified-human/apply">Apply</a><a href="/verified-human/keys">Security keys</a></nav>{{end}}
+
+{{define "list"}}{{template "head" "Apply"}}
+{{if .Busy}}<script>setTimeout(() => location.reload(), 4000)</script>{{end}}
+{{template "nav"}}
+<h1>Apply merged changes</h1>
+<p class="sub">{{if .Waiting}}{{.Waiting}} project{{if ne .Waiting 1}}s have{{else}} has{{end}} merged changes that aren't applied yet.{{else}}Every merged change is applied.{{end}} Each apply needs a tap on your security key.</p>
 <div class="card"><table>
-<tr><th>Pull request</th><td>{{if .Req.PullURL}}<a href="{{.Req.PullURL}}">{{.Req.Repo}}#{{.Req.PullNum}}</a>{{else}}{{.Req.Repo}}#{{.Req.PullNum}}{{end}}</td></tr>
-<tr><th>Requested by</th><td>@{{.Req.User}}</td></tr>
-<tr><th>Commit</th><td><code>{{short .Req.HeadCommit}}</code> into <code>{{.Req.BaseBranch}}</code></td></tr>
-<tr><th>Expires</th><td>{{.Expires}}</td></tr>
+<tr><th>Project</th><th>Status</th><th>Changes</th><th>Merged PRs</th></tr>
+{{range .Deployments}}<tr>
+<td><a href="/verified-human/apply/{{.ID}}">{{if .ProjectName}}{{.ProjectName}}{{else}}{{.RepoRelDir}}{{end}}</a><br><small>{{.Repo}} · {{.RepoRelDir}} · {{.Workspace}}</small></td>
+<td><span class="pill {{.State}}">{{label .State}}</span></td>
+<td>{{.PlanSummary}}</td>
+<td>{{$repo := .Repo}}{{range .MergedPulls}}<a href="{{pullURL $repo .}}">#{{.}}</a> {{end}}</td>
+</tr>{{else}}<tr><td colspan="4">Nothing has merged yet. Merged pull requests that change Terraform show up here.</td></tr>{{end}}
 </table></div>
+</main></body></html>{{end}}
+
+{{define "apply"}}{{template "head" "Apply"}}
+{{if .Busy}}<script>setTimeout(() => location.reload(), 4000)</script>{{end}}
+{{template "nav"}}
+<h1>{{if .D.ProjectName}}{{.D.ProjectName}}{{else}}{{.D.RepoRelDir}}{{end}} <span class="pill {{.D.State}}">{{label .D.State}}</span></h1>
+<p class="sub">{{.D.Repo}} · {{.D.RepoRelDir}} · workspace {{.D.Workspace}}</p>
 <div class="card"><table>
-<tr><th>Project</th><th>Changes</th><th>Plan hash</th></tr>
-{{range .Req.Projects}}<tr><td>{{if .ProjectName}}{{.ProjectName}}{{else}}{{.RepoRelDir}}{{end}}<br><small>{{.RepoRelDir}} · {{.Workspace}}</small></td><td>{{.PlanSummary}}</td><td><code>{{short .PlanHash}}</code></td></tr>{{end}}
+<tr><th>Branch</th><td><code>{{.D.Ref}}</code>{{if .D.Commit}} at <code>{{short .D.Commit}}</code>{{end}}</td></tr>
+<tr><th>Merged PRs</th><td>{{$repo := .D.Repo}}{{range .D.MergedPulls}}<a href="{{pullURL $repo .}}">#{{.}}</a> {{end}}</td></tr>
+{{if .D.PlanSummary}}<tr><th>Changes</th><td>{{.D.PlanSummary}}</td></tr>{{end}}
+{{if .D.PlanHash}}<tr><th>Plan hash</th><td><code>{{.D.PlanHash}}</code></td></tr>{{end}}
+{{if .D.AppliedBy}}<tr><th>Last applied by</th><td>@{{.D.AppliedBy}}</td></tr>{{end}}
 </table></div>
-{{if .CanApprove}}
-<button id="approve">Approve with security key</button>
+{{if eq .D.State "planned"}}
+{{if and .MayApply .HasKey}}
+<p>Your key will sign this exact plan of <code>{{short .D.Commit}}</code>. Atlantis applies it only if the plan file still matches.</p>
+<button id="apply">Apply with security key</button> <button id="plan" class="secondary">Plan again</button>
+{{else if not .MayApply}}<p class="warn">You're signed in as {{.Email}} and can't apply this project: {{.Why}}.</p>
+{{else}}<p class="warn">You need an active security key to apply. <a href="/verified-human/keys">Register one</a> and have it activated.</p>{{end}}
+{{else if or (eq .D.State "plan-failed") (eq .D.State "apply-failed") (eq .D.State "applied") (eq .D.State "no-changes")}}
+{{if .MayApply}}<button id="plan" class="secondary">Plan again</button>{{end}}
+{{end}}
 <div id="status"></div>
+{{if .D.Output}}<h3>{{if eq .D.State "plan-failed"}}Plan error{{else}}Apply output{{end}}</h3><pre>{{.D.Output}}</pre>{{end}}
+{{if .D.PlanOutput}}<h3>Plan</h3><pre>{{.D.PlanOutput}}</pre>{{end}}
 {{template "script"}}
 <script>
-const btn = document.getElementById('approve');
-btn.onclick = () => run(btn, async () => {
-  await assertWithKey('/verified-human/approve/{{.ID}}/options', '/verified-human/approve/{{.ID}}');
-  say('Approved. Atlantis is applying; results will appear on the pull request.', 'ok');
+const applyBtn = document.getElementById('apply');
+if (applyBtn) applyBtn.onclick = () => run(applyBtn, async () => {
+  await assertWithKey('/verified-human/apply/{{.D.ID}}/options', '/verified-human/apply/{{.D.ID}}');
+  say('Approved. Atlantis is applying.', 'ok');
+  setTimeout(() => location.reload(), 1000);
 });
+const planBtn = document.getElementById('plan');
+if (planBtn) planBtn.onclick = async () => {
+  planBtn.disabled = true;
+  try { await post('/verified-human/apply/{{.D.ID}}/plan'); location.reload(); } catch (e) { say(e.message, 'err'); planBtn.disabled = false; }
+};
 </script>
-{{else}}
-<p class="warn">You're signed in as {{.Email}}. Only @{{.Req.User}}, who commented <code>atlantis apply</code>, can approve this.</p>
-{{end}}
-{{end}}
 </main></body></html>{{end}}
 
 {{define "keys"}}{{template "head" "Security keys"}}
+{{template "nav"}}
 <h1>Security keys</h1>
-<p class="sub">Signed in as {{.Email}}{{if .Login}} (GitHub @{{.Login}}){{end}}{{if .Admin}} · admin{{end}}. A new key can approve applies once one of your active keys{{if not .Admin}}, or an admin,{{end}} activates it.</p>
+<p class="sub">Signed in as {{.Email}}{{if .Login}} (GitHub @{{.Login}}){{end}}{{if .Admin}} · admin{{end}}. Only hardware security keys such as YubiKeys work. A new key can apply once one of your active keys{{if not .Admin}}, or an admin,{{end}} activates it.</p>
 {{if .CanEnroll}}
 <div class="card">
 <input id="name" placeholder="Key name, such as YubiKey 5C" maxlength="60">

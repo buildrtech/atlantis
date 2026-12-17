@@ -1763,8 +1763,8 @@ atlantis server --verified-human-admins="alice@example.com"
 ATLANTIS_VERIFIED_HUMAN_ADMINS="alice@example.com"
 ```
 
-Comma-separated emails that may activate anyone's security key for the
-[`verified_human`](command-requirements.md#verified-human) apply requirement. While no admin has an
+Comma-separated emails that may activate anyone's security key for
+[`verified_human`](command-requirements.md#verified-human) applies. While no admin has an
 active key, an admin's first registered key is active at once, which bootstraps the system.
 
 ### `--verified-human-alb-arn`
@@ -1787,9 +1787,9 @@ atlantis server --verified-human-users="alice@example.com:alice-gh,bob@example.c
 ATLANTIS_VERIFIED_HUMAN_USERS="alice@example.com:alice-gh,bob@example.com:bob-gh"
 ```
 
-Comma-separated `email:github-login` pairs of people who may approve
-[`verified_human`](command-requirements.md#verified-human) applies. An apply only waits for the person who
-commented `atlantis apply`, signed in with the email mapped to their GitHub login.
+Comma-separated `email:github-login` pairs of people who may apply merged changes with a security key. Setting it
+turns on [`verified_human`](command-requirements.md#verified-human) applies and turns off applies from comments.
+Atlantis checks the mapped GitHub login against [`--gh-team-allowlist`](#gh-team-allowlist) for `apply`.
 
 ### `--web-basic-auth`
 

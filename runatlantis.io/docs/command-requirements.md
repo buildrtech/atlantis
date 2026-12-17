@@ -301,16 +301,15 @@ monorepo/
 
 ### Verified Human
 
-Hold every apply until the person who commented `atlantis apply` approves the exact plans with a
-WebAuthn passkey or security key that checks their PIN or biometric. `verified_human` is only valid in
-`apply_requirements`.
+Apply Terraform only after a person approves the exact plan with a hardware security key, and only after the
+pull request merges. `verified_human` is only valid in `apply_requirements`.
 
 #### Usage
 
 ```yaml
 repos:
 - id: /.*/
-  apply_requirements: [mergeable, undiverged, verified_human]
+  apply_requirements: [verified_human]
 ```
 
 The server also needs [`--verified-human-users`](server-configuration.md#verified-human-users),
@@ -320,17 +319,24 @@ The server also needs [`--verified-human-users`](server-configuration.md#verifie
 
 #### Meaning
 
-After the other requirements pass, Atlantis comments a link to an approval page and waits up to 15 minutes.
-The page shows the pull request, commit, and each project's change summary and plan hash. The key signs a
-challenge derived from the repository, pull request, head commit, commenter, and every project's recorded plan
-hash, so it approves those plan files and nothing else. Atlantis then applies without another comment, and only
-if each plan file's hash still equals the hash the key signed. A new plan, a push, a second use, or expiry voids
-the approval. Atlantis keeps each approval, including the raw signed assertion, in `verified-human.db` in the
-data directory.
+With the flags set, Atlantis never applies from a comment. `atlantis apply` answers with a link to the apply page.
+Pull requests still plan, and those plans are previews.
 
-Applies from the API and drift remediation, and `state rm`, fail on projects with this requirement, because
-only a comment can carry a key approval. Approvals waiting when Atlantis restarts are lost; comment
-`atlantis apply` again.
+When a GitHub pull request merges, Atlantis plans its base branch for each project the pull request planned, and
+lists the result at `/verified-human/apply`. Someone on a team that the
+[team allowlist](server-configuration.md#gh-team-allowlist) lets run `apply` opens the project, reads the plan,
+clicks **Apply**, and touches their key, which must also check their PIN. The key signs a challenge derived from the
+project, the planned commit, the plan file's hash, and the person applying. Atlantis applies only a plan file with
+that hash, at that commit, and comments the result on the merged pull requests. A merge into the same project
+replans it, and an approval started before the new plan is refused.
+
+Only hardware security keys can register. Atlantis checks each new key's attestation certificate against Yubico's
+FIDO roots, so phone and password-manager passkeys are refused. A new key can't apply until its owner activates it
+with an existing key or an admin activates it. Atlantis keeps every approval, including the raw signed assertion, in
+`verified-human.db` in the data directory.
+
+Applies from the API and drift remediation, and `state rm`, fail on projects with this requirement. Pull requests
+that Atlantis never planned don't appear on the apply page.
 
 ## Setting Command Requirements
 

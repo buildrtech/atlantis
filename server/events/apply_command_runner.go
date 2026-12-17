@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/runatlantis/atlantis/server/core/config/raw"
 	"github.com/runatlantis/atlantis/server/core/db"
 	"github.com/runatlantis/atlantis/server/core/locking"
-	"github.com/runatlantis/atlantis/server/core/verifiedhuman"
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/models"
 	"github.com/runatlantis/atlantis/server/events/vcs"
@@ -83,15 +81,10 @@ type ApplyCommandRunner struct {
 	// are found
 	silenceVCSStatusNoProjects bool
 	SilencePRComments          []string
-	// VerifiedHumanGate holds applies of verified_human projects until the
-	// commenter approves their plans with a security key. When it is nil,
-	// those projects can't be applied.
-	VerifiedHumanGate VerifiedHumanGate
-}
-
-// VerifiedHumanGate starts key approvals for applies.
-type VerifiedHumanGate interface {
-	Begin(req verifiedhuman.Request) (*verifiedhuman.Pending, error)
+	// VerifiedHumanApplyURL, when set, turns off applies from comments:
+	// Atlantis answers `atlantis apply` with this page, where merged changes
+	// are applied with a security key.
+	VerifiedHumanApplyURL string
 }
 
 func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
@@ -102,6 +95,13 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 	var projectCmds []command.ProjectContext
 	var projectCmdsErr error
 
+	if a.VerifiedHumanApplyURL != "" {
+		msg := fmt.Sprintf("**Atlantis doesn't apply from comments.** Merge this pull request, then apply it with your security key at %s.", a.VerifiedHumanApplyURL)
+		if err := a.vcsClient.CreateComment(ctx.Log, baseRepo, pull.Num, msg, command.Apply.String()); err != nil {
+			ctx.Log.Err("unable to comment on pull request: %s", err)
+		}
+		return
+	}
 	if a.ShouldSkipPreWorkflowHooks(ctx, cmd) {
 		return
 	}
@@ -237,7 +237,6 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 	if len(projectCmds) > 0 {
 		a.updatePendingCommitStatus(ctx)
 	}
-	a.awaitVerifiedHuman(ctx, projectCmds)
 
 	preApplyPullStatus := ctx.PullStatus
 	result := runProjectCmdsWithCancellationTracker(ctx, projectCmds, a.cancellationTracker, a.parallelPoolSize, a.isParallelEnabled(projectCmds), a.prjCmdRunner.Apply)
@@ -514,78 +513,3 @@ var applyDisabledComment = "**Error:** Running `atlantis apply` is disabled."
 
 // applyLockCheckFailedComment is posted when the global apply lock check fails (e.g. database unreachable).
 var applyLockCheckFailedComment = "**Error:** Failed to check global apply lock. Running `atlantis apply` is not allowed until the lock backend is reachable."
-
-// awaitVerifiedHuman holds the apply of every verified_human project until the
-// commenter approves their recorded plans with a security key, then marks
-// each approved project with the plan hash the key signed. A project left
-// unmarked fails its verified_human requirement, so every early return here
-// fails closed.
-func (a *ApplyCommandRunner) awaitVerifiedHuman(ctx *command.Context, projectCmds []command.ProjectContext) {
-	var gated []int
-	for i := range projectCmds {
-		if slices.Contains(projectCmds[i].ApplyRequirements, raw.VerifiedHumanRequirement) {
-			gated = append(gated, i)
-		}
-	}
-	if len(gated) == 0 {
-		return
-	}
-	comment := func(msg string) {
-		if err := a.vcsClient.CreateComment(ctx.Log, ctx.Pull.BaseRepo, ctx.Pull.Num, msg, command.Apply.String()); err != nil {
-			ctx.Log.Err("unable to comment on pull request: %s", err)
-		}
-	}
-	if a.VerifiedHumanGate == nil || ctx.API || ctx.Trigger != command.CommentTrigger {
-		comment("**Atlantis can't apply projects that require a verified human here.** Only an `atlantis apply` comment approved with a security key can apply them, and this server has no key approval configured.")
-		return
-	}
-
-	req := verifiedhuman.Request{
-		Repo:       ctx.Pull.BaseRepo.FullName,
-		PullNum:    ctx.Pull.Num,
-		HeadCommit: ctx.Pull.HeadCommit,
-		BaseBranch: ctx.Pull.BaseBranch,
-		User:       ctx.User.Username,
-		PullURL:    ctx.Pull.URL,
-	}
-	for _, i := range gated {
-		p := projectCmds[i]
-		var recorded *models.ProjectStatus
-		if ctx.PullStatus != nil {
-			recorded = findProjectInPullStatus(ctx.PullStatus, p.Workspace, p.RepoRelDir, p.ProjectName)
-		}
-		if recorded == nil || recorded.PlanHash == "" {
-			comment(fmt.Sprintf("**Atlantis has no recorded plan to approve for dir `%s` workspace `%s`.** Comment `atlantis plan`, then `atlantis apply` again.", p.RepoRelDir, p.Workspace))
-			return
-		}
-		req.Projects = append(req.Projects, verifiedhuman.ProjectPlan{
-			ProjectName: p.ProjectName,
-			RepoRelDir:  p.RepoRelDir,
-			Workspace:   p.Workspace,
-			PlanHash:    recorded.PlanHash,
-			PlanSummary: recorded.PlanSummary,
-		})
-	}
-
-	pending, err := a.VerifiedHumanGate.Begin(req)
-	if err != nil {
-		comment(fmt.Sprintf("**Atlantis can't start a security-key approval.** %s", err))
-		return
-	}
-	comment(fmt.Sprintf("**This apply needs a verified human.** @%s, approve it with your security key by %s:\n\n%s\n\nThe key signs the current plans, so a new plan or push cancels the approval.",
-		req.User, pending.Expires.UTC().Format("15:04 MST"), pending.URL))
-
-	rec, err := pending.Wait()
-	if err != nil {
-		comment(fmt.Sprintf("**No security-key approval arrived in time, so Atlantis didn't apply.** @%s, comment `atlantis apply` to try again.", req.User))
-		return
-	}
-	if live, err := a.refreshLivePullIdentity(ctx); err != nil || (live.HeadCommit != "" && live.HeadCommit != req.HeadCommit) {
-		comment("**The pull request changed while it waited for approval, so Atlantis didn't apply.** Comment `atlantis plan`, then `atlantis apply` again.")
-		return
-	}
-	for n, i := range gated {
-		projectCmds[i].VerifiedHumanPlanHash = rec.Request.Projects[n].PlanHash
-	}
-	comment(fmt.Sprintf("Approved by @%s (%s) with security key *%s*. Applying now.", req.User, rec.ApprovedBy, rec.KeyName))
-}

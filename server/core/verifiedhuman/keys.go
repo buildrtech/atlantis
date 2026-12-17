@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	errNotFound  = errors.New("not found, expired, or already used")
+	errNotFound  = errors.New("not found")
 	errForbidden = errors.New("not allowed for your account")
 )
 
@@ -57,6 +57,11 @@ func (s *Service) finishRegistration(email, name string, body []byte) (Key, erro
 	if err != nil {
 		return Key{}, fmt.Errorf("parsing key response: %w", err)
 	}
+	if err := checkHardwareAttestation(parsed.Response.AttestationObject, s.cfg.HardwareRoots); err != nil {
+		return Key{}, err
+	}
+	// CreateCredential verifies that the attestation certificate checked
+	// above signed this registration.
 	cred, err := s.wa.CreateCredential(waUser{email: email, keys: keys}, session, parsed)
 	if err != nil {
 		return Key{}, fmt.Errorf("verifying key response: %w", err)

@@ -535,8 +535,8 @@ var stringFlags = map[string]stringFlag{
 		defaultValue: "",
 	},
 	VerifiedHumanUsersFlag: {
-		description: "Comma-separated email:github-login pairs of people who may approve verified_human applies with a security key." +
-			" Setting it turns on key approval, which also needs --" + VerifiedHumanALBARNFlag + ".",
+		description: "Comma-separated email:github-login pairs of people who may apply merged changes with a security key." +
+			" Setting it turns off applies from comments and needs --" + VerifiedHumanALBARNFlag + ".",
 	},
 	VerifiedHumanAdminsFlag: {
 		description: "Comma-separated emails that may activate anyone's security key for verified_human applies.",

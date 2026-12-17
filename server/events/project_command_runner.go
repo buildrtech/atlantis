@@ -1039,7 +1039,7 @@ func (p *DefaultProjectCommandRunner) doApply(ctx command.ProjectContext) (apply
 	// match ties the key tap to the bytes Terraform applies.
 	if ctx.CommandName == command.Apply && slices.Contains(ctx.ApplyRequirements, raw.VerifiedHumanRequirement) &&
 		(ctx.ExpectedPlanHash == "" || ctx.ExpectedPlanHash != ctx.VerifiedHumanPlanHash) {
-		return "", "", "The plan approved with a security key is not the plan Atlantis would apply. Comment `atlantis apply` to approve the current plan.", nil
+		return "", "", "The plan approved with a security key is not the plan Atlantis would apply. Plan again on the Atlantis apply page and approve the new plan.", nil
 	}
 
 	if p.ApplyPlanValidator != nil {

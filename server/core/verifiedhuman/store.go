@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	storeFileName   = "verified-human.db"
-	keysBucket      = "keys"
-	approvalsBucket = "approvals"
+	storeFileName     = "verified-human.db"
+	keysBucket        = "keys"
+	approvalsBucket   = "approvals"
+	deploymentsBucket = "deployments"
 )
 
 // Key is a registered WebAuthn credential. A key can approve applies only
@@ -40,11 +41,13 @@ func (k Key) ID() string {
 
 // ApprovalRecord is the durable audit entry for one key-approved apply. It
 // keeps the browser's raw assertion so anyone holding the key's public key can
-// verify the signature again later.
+// check the signature again later: the challenge it signed is Challenge, which
+// approvalChallenge derives from Deployment, Login, ID, and Expires.
 type ApprovalRecord struct {
 	ID         string          `json:"id"`
-	Request    Request         `json:"request"`
-	Digest     []byte          `json:"digest"`
+	Deployment Deployment      `json:"deployment"`
+	Login      string          `json:"login"`
+	Expires    time.Time       `json:"expires"`
 	Challenge  []byte          `json:"challenge"`
 	KeyID      string          `json:"key_id"`
 	KeyName    string          `json:"key_name"`
@@ -65,7 +68,7 @@ func openStore(dataDir string) (*store, error) {
 		return nil, fmt.Errorf("opening verified human store: %w", err)
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{keysBucket, approvalsBucket} {
+		for _, name := range []string{keysBucket, approvalsBucket, deploymentsBucket} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}
@@ -136,4 +139,43 @@ func (s *store) putApproval(r ApprovalRecord) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket([]byte(approvalsBucket)).Put([]byte(r.ID), b)
 	})
+}
+
+func (s *store) putDeployment(d Deployment) error {
+	b, err := json.Marshal(d)
+	if err != nil {
+		return fmt.Errorf("encoding deployment: %w", err)
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(deploymentsBucket)).Put([]byte(d.ID()), b)
+	})
+}
+
+func (s *store) deployment(id string) (Deployment, bool, error) {
+	var d Deployment
+	var found bool
+	err := s.db.View(func(tx *bolt.Tx) error {
+		v := tx.Bucket([]byte(deploymentsBucket)).Get([]byte(id))
+		if v == nil {
+			return nil
+		}
+		found = true
+		return json.Unmarshal(v, &d)
+	})
+	return d, found, err
+}
+
+func (s *store) deployments() ([]Deployment, error) {
+	var out []Deployment
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(deploymentsBucket)).ForEach(func(_, v []byte) error {
+			var d Deployment
+			if err := json.Unmarshal(v, &d); err != nil {
+				return fmt.Errorf("decoding deployment: %w", err)
+			}
+			out = append(out, d)
+			return nil
+		})
+	})
+	return out, err
 }
