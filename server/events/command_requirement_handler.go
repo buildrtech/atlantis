@@ -153,7 +153,7 @@ func (a *DefaultCommandRequirementHandler) validateCommandRequirement(repoDir st
 				return fmt.Sprintf("Projects that require a verified human can't run %s.", cmd), nil
 			}
 			if ctx.VerifiedHumanPlanHash == "" {
-				return "This project requires a verified human: merge the pull request, then apply it with your security key on the Atlantis apply page.", nil
+				return "This project requires a verified human: apply it with your passkey on its Atlantis apply page.", nil
 			}
 		}
 	}

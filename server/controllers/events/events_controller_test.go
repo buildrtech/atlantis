@@ -767,32 +767,6 @@ func TestPost_AzureDevopsPullRequestCommentPassingIgnores(t *testing.T) {
 	})
 }
 
-// A merged pull request reaches the merge handler before cleanup deletes its
-// recorded plans; a pull request closed without merging doesn't.
-func TestHandleGithubPullRequestEvent_MergedPullHandler(t *testing.T) {
-	for _, merged := range []bool{true, false} {
-		t.Run(fmt.Sprintf("merged=%v", merged), func(t *testing.T) {
-			e, _, _, _, p, _, c, _, _ := setup(t)
-			repo := models.Repo{FullName: "owner/repo", VCSHost: models.VCSHost{Hostname: "github.com"}}
-			pull := models.PullRequest{Num: 7, BaseBranch: "main", State: models.ClosedPullState}
-			event := &github.PullRequestEvent{PullRequest: &github.PullRequest{Merged: github.Ptr(merged)}}
-			When(p.ParseGithubPullEvent(Any[logging.SimpleLogging](), Eq(event))).ThenReturn(pull, models.ClosedPullEvent, repo, repo, models.User{}, nil)
-			var calls []string
-			e.MergedPullHandler = func(_ logging.SimpleLogging, _ models.Repo, got models.PullRequest) {
-				c.VerifyWasCalled(Never()).CleanUpPull(Any[logging.SimpleLogging](), Any[models.Repo](), Any[models.PullRequest]())
-				calls = append(calls, fmt.Sprint(got.Num))
-			}
-			e.HandleGithubPullRequestEvent(logging.NewNoopLogger(t), event, "req")
-			if merged {
-				Equals(t, []string{"7"}, calls)
-			} else {
-				Equals(t, 0, len(calls))
-			}
-			c.VerifyWasCalledOnce().CleanUpPull(Any[logging.SimpleLogging](), Eq(repo), Eq(pull))
-		})
-	}
-}
-
 func TestPost_GithubPullRequestClosedErrCleaningPull(t *testing.T) {
 	t.Skip("relies too much on mocks, should use real event parser")
 	t.Log("when the event is a closed pull request and we have an error calling CleanUpPull we return a 503")

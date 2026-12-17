@@ -301,42 +301,43 @@ monorepo/
 
 ### Verified Human
 
-Apply Terraform only after a person approves the exact plan with a hardware security key, and only after the
-pull request merges. `verified_human` is only valid in `apply_requirements`.
+Apply Terraform only after a signed-in person approves the pull request's exact plans with a passkey. Atlantis then
+applies those plans and merges the pull request, so its infrastructure and code land together. `verified_human` is
+only valid in `apply_requirements`.
 
 #### Usage
 
 ```yaml
 repos:
 - id: /.*/
-  apply_requirements: [verified_human]
+  apply_requirements: [mergeable, verified_human]
 ```
 
-The server also needs [`--verified-human-users`](server-configuration.md#verified-human-users),
-[`--verified-human-admins`](server-configuration.md#verified-human-admins), and
-[`--verified-human-alb-arn`](server-configuration.md#verified-human-alb-arn). People register keys at
-`/verified-human/keys`.
+The server also needs
+[`--verified-human-github-client-id`](server-configuration.md#verified-human-github-client-id),
+[`--verified-human-github-client-secret`](server-configuration.md#verified-human-github-client-secret), and
+[`--verified-human-alb-arn`](server-configuration.md#verified-human-alb-arn). Turn on
+[`--automerge`](server-configuration.md#automerge) so Atlantis merges after applying.
 
 #### Meaning
 
-With the flags set, Atlantis never applies from a comment. `atlantis apply` answers with a link to the apply page.
-Pull requests still plan, and those plans are previews.
+With the flags set, Atlantis never applies from a comment. `atlantis apply` answers with a link to the pull
+request's apply page, `/verified-human/apply/<owner>/<repo>/<number>`. `/verified-human/apply` lists every pull
+request with unapplied plans.
 
-When a GitHub pull request merges, Atlantis plans its base branch for each project the pull request planned, and
-lists the result at `/verified-human/apply`. Someone on a team that the
-[team allowlist](server-configuration.md#gh-team-allowlist) lets run `apply` opens the project, reads the plan,
-clicks **Apply**, and touches their key, which must also check their PIN. The key signs a challenge derived from the
-project, the planned commit, the plan file's hash, and the person applying. Atlantis applies only a plan file with
-that hash, at that commit, and comments the result on the merged pull requests. A merge into the same project
-replans it, and an approval started before the new plan is refused.
+On that page, someone on a team that the [team allowlist](server-configuration.md#gh-team-allowlist) lets run
+`apply` clicks **Apply and merge** and confirms with their passkey, which must verify them with a fingerprint, face,
+or PIN. The passkey signs a challenge derived from the pull request, its head commit, each unapplied project's plan
+file hash, and the person applying. Atlantis then runs the same apply a comment would, as that person, so the other
+apply requirements still hold. It applies only plan files with the signed hashes, at the signed head commit, and
+merges the pull request once every project applies. A push or a new plan during the approval voids it.
 
-Only hardware security keys can register. Atlantis checks each new key's attestation certificate against Yubico's
-FIDO roots, so phone and password-manager passkeys are refused. A new key can't apply until its owner activates it
-with an existing key or an admin activates it. Atlantis keeps every approval, including the raw signed assertion, in
-`verified-human.db` in the data directory.
+Each person signs in to the page through the load balancer, then signs in with GitHub once on `/verified-human/keys`
+so Atlantis knows their GitHub login. Adding a passkey needs a GitHub sign-in in the last ten minutes, so a stolen
+session of either account alone can't add one. Any passkey counts: a laptop's, a phone's, or a security key.
+Atlantis keeps every approval, including the raw signed assertion, in `verified-human.db` in the data directory.
 
-Applies from the API and drift remediation, and `state rm`, fail on projects with this requirement. Pull requests
-that Atlantis never planned don't appear on the apply page.
+Applies from the API and drift remediation, and `state rm`, fail on projects with this requirement.
 
 ## Setting Command Requirements
 

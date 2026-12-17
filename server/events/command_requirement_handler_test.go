@@ -371,7 +371,7 @@ func TestAggregateApplyRequirements_ValidateApplyProject(t *testing.T) {
 			ctx: command.ProjectContext{
 				ApplyRequirements: []string{raw.VerifiedHumanRequirement},
 			},
-			wantFailure: "This project requires a verified human: merge the pull request, then apply it with your security key on the Atlantis apply page.",
+			wantFailure: "This project requires a verified human: apply it with your passkey on its Atlantis apply page.",
 			wantErr:     assert.NoError,
 		},
 		{

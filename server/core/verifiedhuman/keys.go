@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -17,15 +18,14 @@ var (
 	errForbidden = errors.New("not allowed for your account")
 )
 
-// A new key can't approve anything until it is activated: its owner
-// activates it with one of their active keys, or an admin activates it with
-// theirs. That way a stolen Google session can register a key but can't use
-// it. The one exception bootstraps the system: while no admin has an active
-// key, an admin's newly registered key is active at once.
+// enrollWindow is how recently someone must have signed in with GitHub to add
+// a passkey. Adding one takes both a Google and a fresh GitHub sign-in, so a
+// stolen session of either can't enroll a passkey.
+const enrollWindow = 10 * time.Minute
 
 func (s *Service) beginRegistration(email string) (*protocol.CredentialCreation, error) {
-	if !s.mayEnroll(email) {
-		return nil, errForbidden
+	if err := s.mayEnroll(email); err != nil {
+		return nil, err
 	}
 	keys, err := s.keysOwnedBy(email)
 	if err != nil {
@@ -35,15 +35,15 @@ func (s *Service) beginRegistration(email string) (*protocol.CredentialCreation,
 	creation, session, err := s.wa.BeginRegistration(user,
 		webauthn.WithExclusions(webauthn.Credentials(user.WebAuthnCredentials()).CredentialDescriptors()))
 	if err != nil {
-		return nil, fmt.Errorf("starting key registration: %w", err)
+		return nil, fmt.Errorf("starting passkey registration: %w", err)
 	}
 	s.putCeremony("register:"+email, *session)
 	return creation, nil
 }
 
 func (s *Service) finishRegistration(email, name string, body []byte) (Key, error) {
-	if !s.mayEnroll(email) {
-		return Key{}, errForbidden
+	if err := s.mayEnroll(email); err != nil {
+		return Key{}, err
 	}
 	session, ok := s.takeCeremony("register:" + email)
 	if !ok {
@@ -55,73 +55,33 @@ func (s *Service) finishRegistration(email, name string, body []byte) (Key, erro
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(body)
 	if err != nil {
-		return Key{}, fmt.Errorf("parsing key response: %w", err)
+		return Key{}, fmt.Errorf("parsing passkey response: %w", err)
 	}
-	if err := checkHardwareAttestation(parsed.Response.AttestationObject, s.cfg.HardwareRoots); err != nil {
-		return Key{}, err
-	}
-	// CreateCredential verifies that the attestation certificate checked
-	// above signed this registration.
 	cred, err := s.wa.CreateCredential(waUser{email: email, keys: keys}, session, parsed)
 	if err != nil {
-		return Key{}, fmt.Errorf("verifying key response: %w", err)
+		return Key{}, fmt.Errorf("verifying passkey response: %w", err)
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = "Security key"
+		name = "Passkey"
 	}
 	if len(name) > 60 {
 		name = name[:60]
 	}
 	key := Key{Owner: email, Name: name, Credential: *cred, CreatedAt: s.now()}
-	if s.isAdmin(email) {
-		bootstrap, err := s.noAdminHasActiveKey()
-		if err != nil {
-			return Key{}, err
-		}
-		if bootstrap {
-			key.Active, key.ActivatedBy, key.ActivatedAt = true, "bootstrap", s.now()
-		}
-	}
 	return key, s.store.putKey(key)
 }
 
-func (s *Service) beginActivation(email, keyID string) (*protocol.CredentialAssertion, error) {
-	if _, err := s.activatableKey(email, keyID); err != nil {
-		return nil, err
-	}
-	keys, err := s.activeKeys(email)
+// mayEnroll requires a GitHub sign-in within enrollWindow.
+func (s *Service) mayEnroll(email string) error {
+	link, found, err := s.store.link(email)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(keys) == 0 {
-		return nil, errors.New("you need an active key of your own to activate a key; ask an admin")
+	if !found || s.now().Sub(link.LinkedAt) > enrollWindow {
+		return fmt.Errorf("%w: sign in with GitHub again to add a passkey", errForbidden)
 	}
-	assertion, session, err := s.wa.BeginLogin(waUser{email: email, keys: keys},
-		webauthn.WithUserVerification(protocol.VerificationRequired))
-	if err != nil {
-		return nil, fmt.Errorf("starting key activation: %w", err)
-	}
-	s.putCeremony("activate:"+email+":"+keyID, *session)
-	return assertion, nil
-}
-
-func (s *Service) finishActivation(email, keyID string, body []byte) (Key, error) {
-	session, ok := s.takeCeremony("activate:" + email + ":" + keyID)
-	if !ok {
-		return Key{}, errors.New("activation wasn't started")
-	}
-	if _, err := s.verifyAssertion(email, session, body); err != nil {
-		return Key{}, err
-	}
-	// Read the target again, since another request may have activated or
-	// deleted it during the ceremony.
-	target, err := s.activatableKey(email, keyID)
-	if err != nil {
-		return Key{}, err
-	}
-	target.Active, target.ActivatedBy, target.ActivatedAt = true, email, s.now()
-	return target, s.store.putKey(target)
+	return nil
 }
 
 func (s *Service) deleteKey(email, keyID string) error {
@@ -132,27 +92,10 @@ func (s *Service) deleteKey(email, keyID string) error {
 	if err != nil {
 		return err
 	}
-	if k.Owner != email && !s.isAdmin(email) {
+	if k.Owner != email {
 		return errForbidden
 	}
 	return s.store.deleteKey(keyID)
-}
-
-func (s *Service) activatableKey(email, keyID string) (Key, error) {
-	k, err := s.store.key(keyID)
-	if errors.Is(err, errKeyNotFound) {
-		return Key{}, errNotFound
-	}
-	if err != nil {
-		return Key{}, err
-	}
-	if k.Active {
-		return Key{}, errors.New("key is already active")
-	}
-	if k.Owner != email && !s.isAdmin(email) {
-		return Key{}, errForbidden
-	}
-	return k, nil
 }
 
 func (s *Service) keysOwnedBy(email string) ([]Key, error) {
@@ -169,26 +112,13 @@ func (s *Service) keysOwnedBy(email string) ([]Key, error) {
 	return keys, nil
 }
 
-func (s *Service) noAdminHasActiveKey() (bool, error) {
-	all, err := s.store.keys()
-	if err != nil {
-		return false, err
-	}
-	for _, k := range all {
-		if k.Active && s.isAdmin(k.Owner) {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
 func (s *Service) putCeremony(key string, session webauthn.SessionData) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ceremonies[key] = session
 }
 
-// takeCeremony returns a session once, so each key response is checked
+// takeCeremony returns a session once, so each passkey response is checked
 // against a fresh challenge.
 func (s *Service) takeCeremony(key string) (webauthn.SessionData, bool) {
 	s.mu.Lock()

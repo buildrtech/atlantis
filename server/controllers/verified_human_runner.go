@@ -4,10 +4,10 @@
 package controllers
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"os/exec"
-	"strings"
+	"slices"
 
 	"github.com/runatlantis/atlantis/server/core/verifiedhuman"
 	"github.com/runatlantis/atlantis/server/events"
@@ -15,12 +15,16 @@ import (
 	"github.com/runatlantis/atlantis/server/events/models"
 )
 
-// VerifiedHumanRunner plans and applies merged branches for the
-// verifiedhuman service. It reuses the API controller's path for plans
-// without a pull request, keeping each project's working directory between
-// the plan and the key-approved apply.
+// VerifiedHumanRunner reads pull requests' plans for the verifiedhuman
+// service and applies them through Atlantis's apply command, the same path an
+// `atlantis apply` comment takes, carrying the passkey approval. That path
+// applies only the approved plan files and then merges the pull request when
+// automerge is on.
 type VerifiedHumanRunner struct {
 	API                  *APIController
+	PullGetter           events.GithubPullGetter
+	PullStatuses         events.PullStatusFetcher
+	CommandRunner        events.CommandRunner
 	TeamAllowlistChecker command.TeamAllowlistChecker
 }
 
@@ -33,148 +37,78 @@ func (v *VerifiedHumanRunner) repo(fullName string) (models.Repo, error) {
 	return a.Parser.ParseAPIPlanRequest(models.Github, fullName, cloneURL)
 }
 
-func (v *VerifiedHumanRunner) context(d verifiedhuman.Deployment, baseRepo models.Repo, headRef string) *command.Context {
-	a := v.API
-	return &command.Context{
-		HeadRepo: baseRepo,
-		Pull: models.PullRequest{
-			Num:                      d.PullNum,
-			BaseBranch:               d.Ref,
-			HeadBranch:               headRef,
-			HeadCommit:               headRef,
-			BaseRepo:                 baseRepo,
-			HardenedNonPRRefCheckout: true,
-		},
-		Scope:                     a.Scope,
-		Log:                       a.Logger.With("repo", d.Repo, "verified-human", d.ID()),
-		API:                       true,
-		SkipPRModifiedFiles:       true,
-		SkipPRRequirements:        true,
-		SuppressVCSStatus:         true,
-		FailOnTeamAllowlistDenied: true,
-		SortByExecutionOrder:      true,
-		ExactProjectNameMatching:  true,
-	}
-}
-
-func (v *VerifiedHumanRunner) request(d verifiedhuman.Deployment) *APIRequest {
-	return &APIRequest{
-		Repository: d.Repo,
-		Ref:        d.Ref,
-		Type:       models.Github.String(),
-		Paths:      []APIRequestPath{{ProjectName: d.ProjectName, Directory: d.RepoRelDir, Workspace: d.Workspace}},
-	}
-}
-
-// Plan checks out the tip of d.Ref and plans d's project there.
-func (v *VerifiedHumanRunner) Plan(d verifiedhuman.Deployment) (verifiedhuman.PlanResult, error) {
-	a := v.API
-	baseRepo, err := v.repo(d.Repo)
+// Pull returns the pull request's live head and the plans Atlantis recorded.
+func (v *VerifiedHumanRunner) Pull(repo string, num int) (verifiedhuman.Pull, error) {
+	baseRepo, err := v.repo(repo)
 	if err != nil {
-		return verifiedhuman.PlanResult{}, err
+		return verifiedhuman.Pull{}, err
 	}
-	ctx := v.context(d, baseRepo, d.Ref)
-	if err := a.apiSetup(ctx, command.Plan); err != nil {
-		return verifiedhuman.PlanResult{}, err
-	}
-	result, err := a.apiPlan(v.request(d), ctx)
+	gh, err := v.PullGetter.GetPullRequest(v.API.Logger, baseRepo, num)
 	if err != nil {
-		return verifiedhuman.PlanResult{}, err
+		return verifiedhuman.Pull{}, fmt.Errorf("fetching pull request: %w", err)
 	}
-	// Plans take project locks; the apply takes them again.
-	a.Locker.UnlockByPull(ctx.HeadRepo.FullName, ctx.Pull.Num) // nolint: errcheck
-	if ctx.CommandSkipped || len(result.ProjectResults) == 0 {
-		return verifiedhuman.PlanResult{}, errors.New("Atlantis found no project to plan at this path; check atlantis.yaml")
+	pull, _, _, err := v.API.Parser.ParseGithubPull(v.API.Logger, gh)
+	if err != nil {
+		return verifiedhuman.Pull{}, err
 	}
-	if len(result.ProjectResults) != 1 {
-		return verifiedhuman.PlanResult{}, fmt.Errorf("expected one project, found %d", len(result.ProjectResults))
+	out := verifiedhuman.Pull{
+		Repo: repo, Num: num, Title: gh.GetTitle(), URL: pull.URL, Author: pull.Author,
+		HeadCommit: pull.HeadCommit, Open: pull.State == models.OpenPullState, Merged: gh.GetMerged(),
 	}
-	res := result.ProjectResults[0]
+	status, err := v.PullStatuses.GetPullStatus(pull)
+	if err != nil {
+		return out, fmt.Errorf("reading recorded plans: %w", err)
+	}
+	if status != nil {
+		for _, p := range status.Projects {
+			pending := p.PlanHash != "" && (p.Status == models.PlannedPlanStatus || p.Status == models.PassedPolicyCheckStatus || p.Status == models.ErroredApplyStatus)
+			out.Projects = append(out.Projects, verifiedhuman.Project{
+				ProjectName: p.ProjectName, RepoRelDir: p.RepoRelDir, Workspace: p.Workspace,
+				Status: p.Status.String(), PlanHash: p.PlanHash, Summary: p.PlanSummary, Pending: pending,
+			})
+			if out.Blocker == "" && p.Status == models.ErroredPlanStatus {
+				out.Blocker = fmt.Sprintf("the plan of %s failed; fix it and push", p.RepoRelDir)
+			}
+			if out.Blocker == "" && p.Status == models.PlannedPlanStatus && p.PlanHash == "" {
+				out.Blocker = fmt.Sprintf("the plan of %s has no recorded hash; comment \"atlantis plan\"", p.RepoRelDir)
+			}
+		}
+	}
 	switch {
-	case res.Error != nil:
-		return verifiedhuman.PlanResult{}, res.Error
-	case res.Failure != "":
-		return verifiedhuman.PlanResult{}, errors.New(res.Failure)
-	case res.PlanSuccess == nil:
-		return verifiedhuman.PlanResult{}, errors.New("plan produced no result")
+	case out.Merged:
+		out.Blocker = "this pull request is already merged"
+	case !out.Open:
+		out.Blocker = "this pull request is closed"
+	case status == nil || len(status.Projects) == 0:
+		out.Blocker = "Atlantis has no plans for this pull request"
+	case status.Pull.HeadCommit != pull.HeadCommit:
+		out.Blocker = "the pull request has new commits since its last plan; wait for the plan or comment \"atlantis plan\""
 	}
-	ps := res.PlanSuccess
-	return verifiedhuman.PlanResult{
-		Commit:    ctx.Pull.HeadCommit,
-		PlanHash:  ps.PlanHash,
-		Summary:   ps.DiffSummary(),
-		Output:    ps.TerraformOutput,
-		NoChanges: ps.NoChanges(),
-	}, nil
+	return out, nil
 }
 
-// Apply applies the plan recorded for d. The project runner refuses unless
-// the plan file's hash equals d.PlanHash, the hash the key signed.
-func (v *VerifiedHumanRunner) Apply(d verifiedhuman.Deployment) (string, error) {
-	a := v.API
-	baseRepo, err := v.repo(d.Repo)
+// PendingPulls lists pull requests holding project locks, which every
+// planned and unapplied pull request does.
+func (v *VerifiedHumanRunner) PendingPulls() ([]verifiedhuman.PullRef, error) {
+	locks, err := v.API.Locker.List()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	// A commit SHA as the head ref pins the apply to the planned commit, so
-	// later merges to the branch can't change what runs.
-	ctx := v.context(d, baseRepo, d.Commit)
-	teams, err := a.VCSClient.GetTeamNamesForUser(ctx.Log, baseRepo, models.User{Username: d.AppliedBy})
-	if err != nil {
-		return "", fmt.Errorf("fetching teams of @%s: %w", d.AppliedBy, err)
+	var refs []verifiedhuman.PullRef
+	for _, l := range locks {
+		ref := verifiedhuman.PullRef{Repo: l.Pull.BaseRepo.FullName, Num: l.Pull.Num}
+		if ref.Num > 0 && !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
+		}
 	}
-	ctx.User = models.User{Username: d.AppliedBy, Teams: teams}
-	ctx.TeamAllowlistChecker = v.TeamAllowlistChecker
-
-	repoDir, err := a.WorkingDir.GetWorkingDir(baseRepo, ctx.Pull, events.DefaultWorkspace)
-	if err != nil {
-		return "", fmt.Errorf("finding the planned checkout: %w", err)
-	}
-	out, err := exec.Command("git", "-C", repoDir, "rev-parse", "HEAD").Output()
-	if err != nil {
-		return "", fmt.Errorf("reading the planned checkout: %w", err)
-	}
-	if head := strings.TrimSpace(string(out)); head != d.Commit {
-		return "", fmt.Errorf("the checkout is at %s, not the planned commit %s; plan again", head, d.Commit)
-	}
-
-	ctx.PullStatus = &models.PullStatus{
-		Pull: ctx.Pull,
-		Projects: []models.ProjectStatus{{
-			Workspace:   d.Workspace,
-			RepoRelDir:  d.RepoRelDir,
-			ProjectName: d.ProjectName,
-			Status:      models.PlannedPlanStatus,
-			PlanHash:    d.PlanHash,
-		}},
-	}
-	req := v.request(d)
-	req.Ref = d.Commit
-	cmds, ccs, err := req.getCommands(ctx, command.Apply, a.ProjectCommandBuilder.BuildApplyCommands)
-	if err != nil {
-		return "", err
-	}
-	if len(cmds) != 1 {
-		return "", fmt.Errorf("expected one project to apply, found %d", len(cmds))
-	}
-	cmds[0].VerifiedHumanPlanHash = d.PlanHash
-	if err := a.runPreHooks(ctx, ccs[0]); err != nil {
-		return "", err
-	}
-	res := events.RunOneProjectCmd(a.ProjectApplyCommandRunner.Apply, cmds[0])
-	a.PostWorkflowHooksCommandRunner.RunPostHooks(ctx, ccs[0]) // nolint: errcheck
-	a.Locker.UnlockByPull(ctx.HeadRepo.FullName, ctx.Pull.Num) // nolint: errcheck
-	switch {
-	case res.Error != nil:
-		return "", res.Error
-	case res.Failure != "":
-		return "", errors.New(res.Failure)
-	}
-	return res.ApplySuccess, nil
+	slices.SortFunc(refs, func(a, b verifiedhuman.PullRef) int {
+		return cmp.Or(cmp.Compare(a.Repo, b.Repo), cmp.Compare(b.Num, a.Num))
+	})
+	return refs, nil
 }
 
 // MayApply reports whether login's teams may run apply under the team
-// allowlist. Without an allowlist, every mapped user may apply.
+// allowlist. Without an allowlist, everyone may apply.
 func (v *VerifiedHumanRunner) MayApply(repo, login string) (bool, error) {
 	if v.TeamAllowlistChecker == nil || !v.TeamAllowlistChecker.HasRules() {
 		return true, nil
@@ -192,15 +126,36 @@ func (v *VerifiedHumanRunner) MayApply(repo, login string) (bool, error) {
 		CommandName: command.Apply.String(),
 		Log:         v.API.Logger,
 		User:        models.User{Username: login, Teams: teams},
-		API:         true,
 	}, teams, command.Apply.String()), nil
 }
 
-// Comment posts on a pull request.
-func (v *VerifiedHumanRunner) Comment(repo string, pullNum int, body string) error {
+// Apply runs `atlantis apply` for the pull request as login, carrying the
+// approval, and reports whether every approved project applied. The apply
+// command comments its results on the pull request as usual.
+func (v *VerifiedHumanRunner) Apply(repo string, num int, login string, approval verifiedhuman.Approval) error {
 	baseRepo, err := v.repo(repo)
 	if err != nil {
 		return err
 	}
-	return v.API.VCSClient.CreateComment(v.API.Logger, baseRepo, pullNum, body, command.Apply.String())
+	hashes := map[string]string{}
+	for _, p := range approval.Projects {
+		hashes[events.VerifiedHumanProjectKey(p.RepoRelDir, p.Workspace, p.ProjectName)] = p.PlanHash
+	}
+	v.CommandRunner.RunCommentCommand(baseRepo, nil, nil, models.User{Username: login}, num, &events.CommentCommand{
+		Name:          command.Apply,
+		VerifiedHuman: &events.VerifiedHumanApproval{HeadCommit: approval.HeadCommit, PlanHashes: hashes},
+	})
+	after, err := v.Pull(repo, num)
+	if err != nil {
+		return err
+	}
+	if after.Merged {
+		return nil
+	}
+	for _, p := range after.Projects {
+		if hashes[events.VerifiedHumanProjectKey(p.RepoRelDir, p.Workspace, p.ProjectName)] != "" && p.Status != models.AppliedPlanStatus.String() {
+			return fmt.Errorf("%s didn't apply (%s); see the pull request's comments", p.Name(), p.Status)
+		}
+	}
+	return errors.New("every project applied, but Atlantis didn't merge the pull request; see its comments")
 }

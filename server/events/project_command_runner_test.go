@@ -1225,7 +1225,7 @@ func TestProjectCommandRunner_VerifiedHumanApprovalMustMatchAppliedPlan(t *testi
 				Equals(t, "apply", res.ApplySuccess)
 				mockApply.VerifyWasCalledOnce().Run(ctx, nil, repoDir, map[string]string{})
 			} else {
-				Assert(t, strings.Contains(res.Failure, "approved with a security key is not the plan"), "got failure %q", res.Failure)
+				Assert(t, strings.Contains(res.Failure, "approved with a passkey is not the plan"), "got failure %q", res.Failure)
 				mockApply.VerifyWasCalled(Never()).Run(Any[command.ProjectContext](), Any[[]string](), Any[string](), Any[map[string]string]())
 			}
 		})

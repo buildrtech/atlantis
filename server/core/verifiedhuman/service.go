@@ -1,25 +1,24 @@
 // Copyright 2025 The Atlantis Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package verifiedhuman applies Terraform only after a verified human approves
-// it with a hardware security key. Pull requests still plan as previews. Once a
-// pull request merges, Atlantis plans the base branch for each project it
-// touched and lists the result on its apply page, where someone clicks Apply
-// and touches their key. The key signs that exact plan, and Atlantis applies
-// only a plan file with the signed hash.
+// Package verifiedhuman makes every apply come from a person who approves it
+// with a passkey. Pull requests plan as usual. Each one has an apply page,
+// behind the load balancer's Google sign-in, where someone in a team allowed
+// to apply clicks Apply and confirms with their passkey. The passkey signs the
+// pull request's head commit and each project's plan hash, and Atlantis then
+// applies only those plan files and merges the pull request, so its
+// infrastructure and code land together.
 package verifiedhuman
 
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"net/http"
 	"net/url"
-	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,109 +27,123 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
-// approvalTTL is how long a started key approval stays valid.
+// approvalTTL is how long a started passkey approval stays valid.
 const approvalTTL = 5 * time.Minute
 
-// Runner plans and applies deployments with Atlantis's own machinery, and
-// reports back to the merged pull requests.
+// Runner reads pull requests and applies them with Atlantis's own machinery.
 type Runner interface {
-	// Plan plans d.Ref for d's project in the working directory for
-	// d.PullNum and records the plan file's hash.
-	Plan(d Deployment) (PlanResult, error)
-	// Apply applies d's recorded plan at d.Commit. It must refuse any plan
-	// file whose hash isn't d.PlanHash.
-	Apply(d Deployment) (string, error)
-	// MayApply reports whether the GitHub login may apply, such as by
-	// belonging to a team allowed to run apply.
+	// Pull returns a pull request's head and the plans Atlantis recorded.
+	Pull(repo string, num int) (Pull, error)
+	// PendingPulls lists open pull requests that hold plans.
+	PendingPulls() ([]PullRef, error)
+	// MayApply reports whether the GitHub login may apply in repo, such as
+	// by belonging to a team allowed to run apply.
 	MayApply(repo, login string) (bool, error)
-	// Comment posts on a pull request.
-	Comment(repo string, pullNum int, body string) error
+	// Apply runs Atlantis's apply for the pull request as login. Atlantis
+	// applies only plan files whose hashes the approval lists, at the
+	// approval's head commit, and merges the pull request once every project
+	// applies.
+	Apply(repo string, num int, login string, approval Approval) error
 }
 
-// PlanResult is the outcome of planning a deployment.
-type PlanResult struct {
-	Commit    string
-	PlanHash  string
-	Summary   string
-	Output    string
-	NoChanges bool
+// PullRef names a pull request.
+type PullRef struct {
+	Repo string
+	Num  int
 }
 
-// ProjectRef names a project in a repo.
-type ProjectRef struct {
+// Pull is a pull request and its recorded plans.
+type Pull struct {
+	Repo       string
+	Num        int
+	Title      string
+	URL        string
+	Author     string
+	HeadCommit string
+	Open       bool
+	Merged     bool
+	Projects   []Project
+	// Blocker says why the pull request can't be applied yet, or is empty.
+	Blocker string
+}
+
+// Project is one project's recorded plan in a pull request.
+type Project struct {
 	ProjectName string
 	RepoRelDir  string
 	Workspace   string
+	// Status is Atlantis's plan status, such as "planned" or "applied".
+	Status   string
+	PlanHash string
+	Summary  string
+	// Pending is true when apply will run this project's plan file.
+	Pending bool
+}
+
+// Name is how pages show the project.
+func (p Project) Name() string {
+	if p.ProjectName != "" {
+		return p.ProjectName
+	}
+	return p.RepoRelDir
+}
+
+// Approval is what a passkey approved: the head commit and the plan hash of
+// each pending project.
+type Approval struct {
+	HeadCommit string
+	Projects   []Project
 }
 
 // Config configures the service.
 type Config struct {
-	// DataDir holds the key, approval, and deployment store.
+	// DataDir holds the passkey, link, and approval store.
 	DataDir string
 	// SiteURL is Atlantis's public URL. Its host is the WebAuthn relying
-	// party, so keys registered here only sign for this host.
+	// party, so passkeys registered here only sign for this host.
 	SiteURL *url.URL
-	// Users maps each signed-in email allowed to apply to its GitHub login.
-	Users map[string]string
-	// Admins are emails that may activate anyone's security key.
-	Admins []string
 	// ALBARN is the load balancer whose signed OIDC header names the user.
 	ALBARN string
-	// HardwareRoots are the attestation roots a new key must chain to.
-	// When nil, NewService uses Yubico's FIDO roots.
-	HardwareRoots *x509.CertPool
-	// Runner plans and applies. Required.
+	// GitHubClientID and GitHubClientSecret are a GitHub App's or OAuth
+	// app's credentials, used to learn each person's GitHub login.
+	GitHubClientID     string
+	GitHubClientSecret string
+	// GitHubURL and GitHubAPIURL default to github.com's.
+	GitHubURL    string
+	GitHubAPIURL string
+	// Runner reads and applies pull requests. Required.
 	Runner Runner
 	// Identity overrides how a request's signed-in email is read. Tests use
 	// it in place of ALBARN.
 	Identity func(*http.Request) (string, error)
 }
 
-// ParseUsers parses "email:github-login" pairs separated by commas.
-func ParseUsers(s string) (map[string]string, error) {
-	users := map[string]string{}
-	for pair := range strings.SplitSeq(s, ",") {
-		pair = strings.TrimSpace(pair)
-		if pair == "" {
-			continue
-		}
-		email, login, ok := strings.Cut(pair, ":")
-		email, login = strings.ToLower(strings.TrimSpace(email)), strings.TrimSpace(login)
-		if !ok || !strings.Contains(email, "@") || login == "" {
-			return nil, fmt.Errorf("%q is not an email:github-login pair", pair)
-		}
-		users[email] = login
-	}
-	return users, nil
-}
-
-// Service runs key enrollment, plans merged changes, and applies them once a
-// key approves.
+// Service runs passkey enrollment and key-approved applies.
 type Service struct {
 	cfg      Config
 	wa       *webauthn.WebAuthn
 	store    *store
 	identity func(*http.Request) (string, error)
 	now      func() time.Time
-	// wg tracks background plans and applies so tests and shutdown can wait.
+	client   *http.Client
+	// wg tracks background applies so tests and shutdown can wait.
 	wg sync.WaitGroup
 
-	// mu guards deployment state changes and ceremonies.
 	mu         sync.Mutex
 	ceremonies map[string]webauthn.SessionData
 	approvals  map[string]pendingApproval
-	// generation counts state changes per deployment, so a plan that
-	// finishes after a newer merge or apply is discarded.
-	generation map[string]int
-	// mergedDuringApply holds pull requests merged while their project was
-	// applying; the project plans again with them once the apply ends.
-	mergedDuringApply map[string][]int
+	// oauthStates maps a GitHub sign-in's state to the email that began it.
+	oauthStates map[string]oauthState
+	// applying holds pull requests with an apply running, and lastError the
+	// error of each pull request's last apply.
+	applying  map[PullRef]string
+	lastError map[PullRef]string
 }
 
 type pendingApproval struct {
 	id       string
 	expires  time.Time
-	snapshot Deployment
+	approval Approval
 	login    string
 	session  webauthn.SessionData
 }
@@ -140,17 +153,17 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.SiteURL == nil || cfg.SiteURL.Hostname() == "" {
 		return nil, errors.New("verified human needs the Atlantis URL")
 	}
-	if len(cfg.Users) == 0 {
-		return nil, errors.New("verified human needs at least one user")
-	}
 	if cfg.Runner == nil {
 		return nil, errors.New("verified human needs a runner")
 	}
-	if cfg.HardwareRoots == nil {
-		cfg.HardwareRoots = YubicoRoots()
+	if cfg.GitHubClientID == "" || cfg.GitHubClientSecret == "" {
+		return nil, errors.New("verified human needs a GitHub client ID and secret")
 	}
-	for i := range cfg.Admins {
-		cfg.Admins[i] = strings.ToLower(strings.TrimSpace(cfg.Admins[i]))
+	if cfg.GitHubURL == "" {
+		cfg.GitHubURL = "https://github.com"
+	}
+	if cfg.GitHubAPIURL == "" {
+		cfg.GitHubAPIURL = "https://api.github.com"
 	}
 	identity := cfg.Identity
 	if identity == nil {
@@ -161,14 +174,15 @@ func NewService(cfg Config) (*Service, error) {
 		identity = alb.email
 	}
 	wa, err := webauthn.New(&webauthn.Config{
-		RPID:                  cfg.SiteURL.Hostname(),
-		RPDisplayName:         "Atlantis",
-		RPOrigins:             []string{cfg.SiteURL.Scheme + "://" + cfg.SiteURL.Host},
-		AttestationPreference: protocol.PreferDirectAttestation,
+		RPID:          cfg.SiteURL.Hostname(),
+		RPDisplayName: "Atlantis",
+		RPOrigins:     []string{cfg.SiteURL.Scheme + "://" + cfg.SiteURL.Host},
+		// Any passkey counts: a laptop's, a phone's, or a security key. Each
+		// must verify the person with a PIN or biometric.
+		AttestationPreference: protocol.PreferNoAttestation,
 		AuthenticatorSelection: protocol.AuthenticatorSelection{
-			AuthenticatorAttachment: protocol.CrossPlatform,
-			ResidentKey:             protocol.ResidentKeyRequirementDiscouraged,
-			UserVerification:        protocol.VerificationRequired,
+			ResidentKey:      protocol.ResidentKeyRequirementPreferred,
+			UserVerification: protocol.VerificationRequired,
 		},
 		Timeouts: webauthn.TimeoutsConfig{
 			Login:        webauthn.TimeoutConfig{Enforce: true, Timeout: approvalTTL, TimeoutUVD: approvalTTL},
@@ -182,195 +196,107 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{
-		cfg:               cfg,
-		wa:                wa,
-		store:             st,
-		identity:          identity,
-		now:               time.Now,
-		ceremonies:        map[string]webauthn.SessionData{},
-		approvals:         map[string]pendingApproval{},
-		generation:        map[string]int{},
-		mergedDuringApply: map[string][]int{},
-	}
-	// A restart interrupts plans and applies. Plans start again; an
-	// interrupted apply is marked failed, since only Terraform state shows
-	// how far it got.
-	deps, err := st.deployments()
-	if err != nil {
-		st.close() // nolint: errcheck
-		return nil, err
-	}
-	for _, d := range deps {
-		switch d.State {
-		case StatePlanning:
-			s.startPlan(d)
-		case StateApplying:
-			d.State = StateApplyFailed
-			d.Output = "Atlantis restarted during this apply. Check the project's Terraform state, then plan again."
-			d.UpdatedAt = s.now()
-			if err := st.putDeployment(d); err != nil {
-				st.close() // nolint: errcheck
-				return nil, err
-			}
-		}
-	}
-	return s, nil
+	return &Service{
+		cfg:         cfg,
+		wa:          wa,
+		store:       st,
+		identity:    identity,
+		now:         time.Now,
+		client:      &http.Client{Timeout: 15 * time.Second},
+		ceremonies:  map[string]webauthn.SessionData{},
+		approvals:   map[string]pendingApproval{},
+		oauthStates: map[string]oauthState{},
+		applying:    map[PullRef]string{},
+		lastError:   map[PullRef]string{},
+	}, nil
 }
 
-// Close waits for background work and closes the store.
+// Close waits for running applies and closes the store.
 func (s *Service) Close() error {
 	s.wg.Wait()
 	return s.store.close()
 }
 
-// ApplyPageURL is the page that lists deployments waiting to be applied.
-func (s *Service) ApplyPageURL() string {
-	return s.siteURL("/verified-human/apply")
+// ApplyPageURL is a pull request's apply page.
+func (s *Service) ApplyPageURL(repo string, num int) string {
+	return s.siteURL(applyPath(repo, num))
 }
 
-// Merged records that a pull request merged into ref and changed projects,
-// and plans ref for each of them.
-func (s *Service) Merged(repo, ref string, pullNum int, projects []ProjectRef) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, p := range projects {
-		id := DeploymentID(repo, ref, p.RepoRelDir, p.Workspace, p.ProjectName)
-		d, found, err := s.store.deployment(id)
-		if err != nil {
-			return err
-		}
-		if !found {
-			d = Deployment{Repo: repo, Ref: ref, ProjectName: p.ProjectName, RepoRelDir: p.RepoRelDir, Workspace: p.Workspace, PullNum: workingPullNum(id)}
-		}
-		if d.State == StateApplying {
-			// Plan again once the running apply finishes.
-			if !slices.Contains(s.mergedDuringApply[id], pullNum) {
-				s.mergedDuringApply[id] = append(s.mergedDuringApply[id], pullNum)
-			}
-			continue
-		}
-		if d.State == StateApplied || d.State == StateNoChanges {
-			d.MergedPulls = nil
-		}
-		if !slices.Contains(d.MergedPulls, pullNum) {
-			d.MergedPulls = append(d.MergedPulls, pullNum)
-		}
-		if err := s.queuePlanLocked(d); err != nil {
-			return err
-		}
-	}
-	return nil
+func applyPath(repo string, num int) string {
+	return "/verified-human/apply/" + repo + "/" + strconv.Itoa(num)
 }
 
-// queuePlanLocked marks d as planning and plans it in the background.
-func (s *Service) queuePlanLocked(d Deployment) error {
-	d.State, d.Commit, d.PlanHash, d.PlanSummary, d.PlanOutput, d.Output = StatePlanning, "", "", "", "", ""
-	d.UpdatedAt = s.now()
-	s.generation[d.ID()]++
-	if err := s.store.putDeployment(d); err != nil {
-		return err
-	}
-	s.startPlan(d)
-	return nil
-}
-
-func (s *Service) startPlan(d Deployment) {
-	gen := s.generation[d.ID()]
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		res, err := s.cfg.Runner.Plan(d)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.generation[d.ID()] != gen {
-			return
-		}
-		cur, found, lerr := s.store.deployment(d.ID())
-		if lerr != nil || !found || cur.State != StatePlanning {
-			return
-		}
-		cur.UpdatedAt = s.now()
-		switch {
-		case err != nil:
-			cur.State, cur.Output = StatePlanFailed, err.Error()
-		case res.NoChanges:
-			cur.State, cur.Commit, cur.PlanSummary, cur.PlanOutput = StateNoChanges, res.Commit, res.Summary, res.Output
-		case res.PlanHash == "":
-			cur.State, cur.Output = StatePlanFailed, "the plan left no plan file to apply"
-		default:
-			cur.State, cur.Commit, cur.PlanHash, cur.PlanSummary, cur.PlanOutput = StatePlanned, res.Commit, res.PlanHash, res.Summary, res.Output
-		}
-		s.store.putDeployment(cur) // nolint: errcheck
-	}()
-}
-
-// planAgain plans a deployment again at the current tip of its branch.
-func (s *Service) planAgain(email, id string) error {
-	if _, err := s.loginMayApply(email, id); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, found, err := s.store.deployment(id)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return errNotFound
-	}
-	if d.State == StateApplying || d.State == StatePlanning {
-		return errors.New("wait for the current plan or apply to finish")
-	}
-	return s.queuePlanLocked(d)
-}
-
-// loginMayApply returns the GitHub login of email when it may apply the
-// deployment's repo.
-func (s *Service) loginMayApply(email, id string) (string, error) {
-	login, ok := s.cfg.Users[email]
-	if !ok {
-		return "", fmt.Errorf("%w: %s isn't linked to a GitHub login", errForbidden, email)
-	}
-	d, found, err := s.store.deployment(id)
+// loginMayApply returns the linked GitHub login of email when it may apply in
+// repo.
+func (s *Service) loginMayApply(email, repo string) (string, error) {
+	link, found, err := s.store.link(email)
 	if err != nil {
 		return "", err
 	}
 	if !found {
-		return "", errNotFound
+		return "", fmt.Errorf("%w: sign in with GitHub on the passkeys page first", errForbidden)
 	}
-	allowed, err := s.cfg.Runner.MayApply(d.Repo, login)
+	allowed, err := s.cfg.Runner.MayApply(repo, link.Login)
 	if err != nil {
-		return "", fmt.Errorf("checking whether @%s may apply: %w", login, err)
+		return "", fmt.Errorf("checking whether @%s may apply: %w", link.Login, err)
 	}
 	if !allowed {
-		return "", fmt.Errorf("%w: @%s isn't in a team allowed to apply %s", errForbidden, login, d.Repo)
+		return "", fmt.Errorf("%w: @%s isn't in a team allowed to apply %s", errForbidden, link.Login, repo)
 	}
-	return login, nil
+	return link.Login, nil
 }
 
-// beginApply starts the key ceremony for applying a deployment's current
-// plan. The challenge commits to that plan.
-func (s *Service) beginApply(email, id string) (*protocol.CredentialAssertion, error) {
-	login, err := s.loginMayApply(email, id)
+// approvalOf is what applying p now would approve.
+func approvalOf(p Pull) (Approval, error) {
+	if p.Blocker != "" {
+		return Approval{}, errors.New(p.Blocker)
+	}
+	a := Approval{HeadCommit: p.HeadCommit}
+	for _, proj := range p.Projects {
+		if proj.Pending {
+			a.Projects = append(a.Projects, proj)
+		}
+	}
+	if len(a.Projects) == 0 {
+		return Approval{}, errors.New("this pull request has no plans waiting to be applied")
+	}
+	return a, nil
+}
+
+func (a Approval) equal(b Approval) bool {
+	if a.HeadCommit != b.HeadCommit || len(a.Projects) != len(b.Projects) {
+		return false
+	}
+	for i := range a.Projects {
+		x, y := a.Projects[i], b.Projects[i]
+		if x.RepoRelDir != y.RepoRelDir || x.Workspace != y.Workspace || x.ProjectName != y.ProjectName || x.PlanHash != y.PlanHash {
+			return false
+		}
+	}
+	return true
+}
+
+// beginApply starts the passkey ceremony for applying a pull request's
+// current plans. The challenge commits to them.
+func (s *Service) beginApply(email string, ref PullRef) (*protocol.CredentialAssertion, error) {
+	login, err := s.loginMayApply(email, ref.Repo)
 	if err != nil {
 		return nil, err
 	}
-	keys, err := s.activeKeys(email)
+	keys, err := s.keysOwnedBy(email)
 	if err != nil {
 		return nil, err
 	}
 	if len(keys) == 0 {
-		return nil, errors.New("you have no active security key; register one and have it activated")
+		return nil, errors.New("you have no passkey; add one on the passkeys page")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, _, err := s.store.deployment(id)
+	p, err := s.cfg.Runner.Pull(ref.Repo, ref.Num)
 	if err != nil {
 		return nil, err
 	}
-	if d.State != StatePlanned {
-		return nil, errors.New("this project has no plan waiting to be applied")
+	approval, err := approvalOf(p)
+	if err != nil {
+		return nil, err
 	}
 	approvalID, err := randomID()
 	if err != nil {
@@ -378,25 +304,24 @@ func (s *Service) beginApply(email, id string) (*protocol.CredentialAssertion, e
 	}
 	expires := s.now().Add(approvalTTL).Truncate(time.Second)
 	assertion, session, err := s.wa.BeginLogin(waUser{email: email, keys: keys},
-		webauthn.WithChallenge(approvalChallenge(d, login, approvalID, expires)),
+		webauthn.WithChallenge(approvalChallenge(ref, approval, login, approvalID, expires)),
 		webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
-		return nil, fmt.Errorf("starting key approval: %w", err)
-	}
-	s.approvals[email+":"+id] = pendingApproval{id: approvalID, expires: expires, snapshot: d, login: login, session: *session}
-	return assertion, nil
-}
-
-// finishApply verifies the key's signature over the plan and starts the
-// apply. It refuses when the plan changed after the ceremony began.
-func (s *Service) finishApply(email, id string, body []byte) error {
-	if _, err := s.loginMayApply(email, id); err != nil {
-		return err
+		return nil, fmt.Errorf("starting passkey approval: %w", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok := s.approvals[email+":"+id]
-	delete(s.approvals, email+":"+id)
+	s.approvals[approvalKey(email, ref)] = pendingApproval{id: approvalID, expires: expires, approval: approval, login: login, session: *session}
+	return assertion, nil
+}
+
+// finishApply verifies the passkey's signature and starts the apply. It
+// refuses when the pull request or its plans changed during the ceremony.
+func (s *Service) finishApply(email string, ref PullRef, body []byte) error {
+	s.mu.Lock()
+	p, ok := s.approvals[approvalKey(email, ref)]
+	delete(s.approvals, approvalKey(email, ref))
+	s.mu.Unlock()
 	if !ok {
 		return errors.New("approval wasn't started")
 	}
@@ -407,19 +332,33 @@ func (s *Service) finishApply(email, id string, body []byte) error {
 	if err != nil {
 		return err
 	}
-	d, _, err := s.store.deployment(id)
+	login, err := s.loginMayApply(email, ref.Repo)
 	if err != nil {
 		return err
 	}
-	if d.State != StatePlanned || d.Commit != p.snapshot.Commit || d.PlanHash != p.snapshot.PlanHash {
-		return errors.New("the plan changed while you approved it; review the new plan and click Apply again")
+	if login != p.login {
+		return errors.New("your GitHub sign-in changed during the approval; click Apply again")
+	}
+	cur, err := s.cfg.Runner.Pull(ref.Repo, ref.Num)
+	if err != nil {
+		return err
+	}
+	if now, err := approvalOf(cur); err != nil || !now.equal(p.approval) {
+		return errors.New("the plans changed while you approved them; review them and click Apply again")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if by, busy := s.applying[ref]; busy {
+		return fmt.Errorf("@%s is already applying this pull request", by)
 	}
 	rec := ApprovalRecord{
 		ID:         p.id,
-		Deployment: d,
+		Repo:       ref.Repo,
+		PullNum:    ref.Num,
+		Approval:   p.approval,
 		Login:      p.login,
 		Expires:    p.expires,
-		Challenge:  approvalChallenge(d, p.login, p.id, p.expires),
+		Challenge:  approvalChallenge(ref, p.approval, p.login, p.id, p.expires),
 		KeyID:      key.ID(),
 		KeyName:    key.Name,
 		ApprovedBy: email,
@@ -429,80 +368,68 @@ func (s *Service) finishApply(email, id string, body []byte) error {
 	if err := s.store.putApproval(rec); err != nil {
 		return err
 	}
-	d.State, d.AppliedBy, d.ApprovalID, d.Output, d.UpdatedAt = StateApplying, p.login, p.id, "", s.now()
-	s.generation[id]++
-	if err := s.store.putDeployment(d); err != nil {
-		return err
-	}
+	s.applying[ref] = p.login
+	delete(s.lastError, ref)
 	s.wg.Add(1)
-	go s.runApply(d, key.Name)
+	go func() {
+		defer s.wg.Done()
+		err := s.cfg.Runner.Apply(ref.Repo, ref.Num, p.login, p.approval)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.applying, ref)
+		if err != nil {
+			s.lastError[ref] = err.Error()
+		}
+	}()
 	return nil
 }
 
-func (s *Service) runApply(d Deployment, keyName string) {
-	defer s.wg.Done()
-	out, err := s.cfg.Runner.Apply(d)
-	s.mu.Lock()
-	cur, _, _ := s.store.deployment(d.ID())
-	cur.Output, cur.UpdatedAt = out, s.now()
-	if err != nil {
-		cur.State = StateApplyFailed
-		if out == "" {
-			cur.Output = err.Error()
-		} else {
-			cur.Output = err.Error() + "\n" + out
-		}
-	} else {
-		cur.State = StateApplied
+// approvalChallenge is the WebAuthn challenge for applying a pull request: it
+// commits to the pull request, its head commit, every pending project's plan
+// hash, the person applying, and this approval's ID and deadline, so a
+// signature approves these plans once.
+func approvalChallenge(ref PullRef, a Approval, login, id string, expires time.Time) []byte {
+	h := sha256.New()
+	field := func(s string) {
+		fmt.Fprintf(h, "%d:%s\n", len(s), s)
 	}
-	s.generation[cur.ID()]++
-	s.store.putDeployment(cur) // nolint: errcheck
-	if pulls, ok := s.mergedDuringApply[cur.ID()]; ok {
-		delete(s.mergedDuringApply, cur.ID())
-		if cur.State == StateApplied {
-			cur.MergedPulls = nil
-		}
-		for _, p := range pulls {
-			if !slices.Contains(cur.MergedPulls, p) {
-				cur.MergedPulls = append(cur.MergedPulls, p)
-			}
-		}
-		s.queuePlanLocked(cur) // nolint: errcheck
+	field("atlantis-verified-human-apply/v2")
+	field(ref.Repo)
+	field(strconv.Itoa(ref.Num))
+	field(a.HeadCommit)
+	for _, p := range a.Projects {
+		field(p.RepoRelDir)
+		field(p.Workspace)
+		field(p.ProjectName)
+		field(p.PlanHash)
 	}
-	s.mu.Unlock()
-
-	name := cur.ProjectName
-	if name == "" {
-		name = cur.RepoRelDir
-	}
-	var msg string
-	if err != nil {
-		msg = fmt.Sprintf("**Apply of `%s` failed.** @%s applied commit `%s` with security key *%s*. Details: %s", name, d.AppliedBy, shortSHA(d.Commit), keyName, s.siteURL("/verified-human/apply/"+d.ID()))
-	} else {
-		msg = fmt.Sprintf("**Applied `%s`.** @%s applied commit `%s` (%s) with security key *%s*.", name, d.AppliedBy, shortSHA(d.Commit), d.PlanSummary, keyName)
-	}
-	for _, pull := range d.MergedPulls {
-		s.cfg.Runner.Comment(d.Repo, pull, msg) // nolint: errcheck
-	}
+	field(strings.ToLower(login))
+	field(id)
+	field(expires.UTC().Format(time.RFC3339))
+	return h.Sum(nil)
 }
 
-// verifyAssertion checks a key assertion against the session, requires user
-// verification, and records the key's new signature counter.
+func approvalKey(email string, ref PullRef) string {
+	return email + "\x00" + ref.Repo + "\x00" + strconv.Itoa(ref.Num)
+}
+
+// verifyAssertion checks a passkey assertion against the session, requires
+// user verification, and records the passkey's new signature counter.
 func (s *Service) verifyAssertion(email string, session webauthn.SessionData, body []byte) (Key, error) {
-	keys, err := s.activeKeys(email)
+	keys, err := s.keysOwnedBy(email)
 	if err != nil {
 		return Key{}, err
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
 	if err != nil {
-		return Key{}, fmt.Errorf("parsing key response: %w", err)
+		return Key{}, fmt.Errorf("parsing passkey response: %w", err)
 	}
 	cred, err := s.wa.ValidateLogin(waUser{email: email, keys: keys}, session, parsed)
 	if err != nil {
-		return Key{}, fmt.Errorf("verifying key response: %w", err)
+		return Key{}, fmt.Errorf("verifying passkey response: %w", err)
 	}
 	if cred.Authenticator.CloneWarning {
-		return Key{}, errors.New("the key's signature counter went backwards, which suggests it was cloned")
+		return Key{}, errors.New("the passkey's signature counter went backwards, which suggests it was cloned")
 	}
 	for _, k := range keys {
 		if k.ID() == base64.RawURLEncoding.EncodeToString(cred.ID) {
@@ -511,44 +438,13 @@ func (s *Service) verifyAssertion(email string, session webauthn.SessionData, bo
 			return k, s.store.putKey(k)
 		}
 	}
-	return Key{}, errors.New("key not found")
-}
-
-func (s *Service) isAdmin(email string) bool {
-	return slices.Contains(s.cfg.Admins, email)
-}
-
-func (s *Service) mayEnroll(email string) bool {
-	_, ok := s.cfg.Users[email]
-	return ok || s.isAdmin(email)
-}
-
-func (s *Service) activeKeys(email string) ([]Key, error) {
-	all, err := s.store.keys()
-	if err != nil {
-		return nil, err
-	}
-	var keys []Key
-	for _, k := range all {
-		if k.Owner == email && k.Active {
-			keys = append(keys, k)
-		}
-	}
-	return keys, nil
+	return Key{}, errors.New("passkey not found")
 }
 
 func (s *Service) siteURL(path string) string {
 	u := *s.cfg.SiteURL
 	u.Path = strings.TrimSuffix(u.Path, "/") + path
 	return u.String()
-}
-
-// workingPullNum is the negative pull number whose working directory holds
-// a deployment's plan. Negative numbers never collide with pull requests.
-func workingPullNum(id string) int {
-	h := fnv.New32a()
-	h.Write([]byte(id)) // nolint: errcheck
-	return -int(h.Sum32()&0x3fffffff) - 1
 }
 
 func randomID() (string, error) {
@@ -559,7 +455,7 @@ func randomID() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// waUser is a WebAuthn account: one signed-in email and its keys.
+// waUser is a WebAuthn account: one signed-in email and its passkeys.
 type waUser struct {
 	email string
 	keys  []Key

@@ -138,6 +138,23 @@ type CommentCommand struct {
 	PolicySet string
 	// ClearPolicyApproval is true if approvals should be cleared out for specified policies.
 	ClearPolicyApproval bool
+	// VerifiedHuman is the security-key approval an apply from the
+	// verified-human apply page carries. A parsed comment never has one.
+	VerifiedHuman *VerifiedHumanApproval
+}
+
+// VerifiedHumanApproval is a key-signed approval of a pull request's plans.
+type VerifiedHumanApproval struct {
+	// HeadCommit is the pull request head the approved plans were made at.
+	HeadCommit string
+	// PlanHashes maps VerifiedHumanProjectKey of each approved project to the
+	// plan file hash the key signed.
+	PlanHashes map[string]string
+}
+
+// VerifiedHumanProjectKey names a project in VerifiedHumanApproval.PlanHashes.
+func VerifiedHumanProjectKey(repoRelDir, workspace, projectName string) string {
+	return repoRelDir + "\x00" + workspace + "\x00" + projectName
 }
 
 // IsForSpecificProject returns true if the command is for a specific dir, workspace

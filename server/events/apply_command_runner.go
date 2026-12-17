@@ -82,9 +82,10 @@ type ApplyCommandRunner struct {
 	silenceVCSStatusNoProjects bool
 	SilencePRComments          []string
 	// VerifiedHumanApplyURL, when set, turns off applies from comments:
-	// Atlantis answers `atlantis apply` with this page, where merged changes
-	// are applied with a security key.
-	VerifiedHumanApplyURL string
+	// Atlantis answers `atlantis apply` with the pull request's apply page,
+	// where a passkey approves its plans. Only an apply that carries that
+	// approval runs.
+	VerifiedHumanApplyURL func(repo string, pullNum int) string
 }
 
 func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
@@ -95,8 +96,8 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 	var projectCmds []command.ProjectContext
 	var projectCmdsErr error
 
-	if a.VerifiedHumanApplyURL != "" {
-		msg := fmt.Sprintf("**Atlantis doesn't apply from comments.** Merge this pull request, then apply it with your security key at %s.", a.VerifiedHumanApplyURL)
+	if a.VerifiedHumanApplyURL != nil && cmd.VerifiedHuman == nil {
+		msg := fmt.Sprintf("**Atlantis doesn't apply from comments.** Apply and merge this pull request with your passkey at %s.", a.VerifiedHumanApplyURL(baseRepo.FullName, pull.Num))
 		if err := a.vcsClient.CreateComment(ctx.Log, baseRepo, pull.Num, msg, command.Apply.String()); err != nil {
 			ctx.Log.Err("unable to comment on pull request: %s", err)
 		}
@@ -180,6 +181,11 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 		}
 		pull = ctx.Pull
 	}
+	if cmd.VerifiedHuman != nil && (cmd.IsForSpecificProject() || livePull.HeadCommit == "" || livePull.HeadCommit != cmd.VerifiedHuman.HeadCommit) {
+		ctx.CommandHasErrors = true
+		a.pullUpdater.updatePull(ctx, cmd, command.Result{Error: errors.New("the pull request changed after its plans were approved, so Atlantis didn't apply; approve the new plans")})
+		return
+	}
 
 	// Get the mergeable status before we set any build statuses of our own.
 	// We do this here because when we set a "Pending" status, if users have
@@ -236,6 +242,14 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 	}
 	if len(projectCmds) > 0 {
 		a.updatePendingCommitStatus(ctx)
+	}
+	// A project the approval doesn't cover keeps an empty hash and fails its
+	// verified_human requirement.
+	if cmd.VerifiedHuman != nil {
+		for i := range projectCmds {
+			p := &projectCmds[i]
+			p.VerifiedHumanPlanHash = cmd.VerifiedHuman.PlanHashes[VerifiedHumanProjectKey(p.RepoRelDir, p.Workspace, p.ProjectName)]
+		}
 	}
 
 	preApplyPullStatus := ctx.PullStatus

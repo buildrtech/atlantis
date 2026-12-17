@@ -11,43 +11,44 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gorilla/mux"
 )
 
-// RegisterRoutes adds the approval and key pages under /verified-human.
+// RegisterRoutes adds the apply and passkey pages under /verified-human.
 func (s *Service) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/verified-human/keys", s.keysPage).Methods("GET")
+	r.HandleFunc("/verified-human/github/start", s.githubStart).Methods("GET")
+	r.HandleFunc("/verified-human/github/callback", s.githubCallback).Methods("GET")
 	r.HandleFunc("/verified-human/keys/register/options", s.postJSON(func(email string, r *http.Request, _ []byte) (any, error) {
 		return s.beginRegistration(email)
 	})).Methods("POST")
 	r.HandleFunc("/verified-human/keys/register", s.postJSON(func(email string, r *http.Request, body []byte) (any, error) {
-		k, err := s.finishRegistration(email, r.URL.Query().Get("name"), body)
-		return map[string]any{"active": k.Active}, err
-	})).Methods("POST")
-	r.HandleFunc("/verified-human/keys/{key}/activate/options", s.postJSON(func(email string, r *http.Request, _ []byte) (any, error) {
-		return s.beginActivation(email, mux.Vars(r)["key"])
-	})).Methods("POST")
-	r.HandleFunc("/verified-human/keys/{key}/activate", s.postJSON(func(email string, r *http.Request, body []byte) (any, error) {
-		_, err := s.finishActivation(email, mux.Vars(r)["key"], body)
+		_, err := s.finishRegistration(email, r.URL.Query().Get("name"), body)
 		return map[string]any{}, err
 	})).Methods("POST")
 	r.HandleFunc("/verified-human/keys/{key}/delete", s.postJSON(func(email string, r *http.Request, _ []byte) (any, error) {
 		return map[string]any{}, s.deleteKey(email, mux.Vars(r)["key"])
 	})).Methods("POST")
 	r.HandleFunc("/verified-human/apply", s.applyListPage).Methods("GET")
-	r.HandleFunc("/verified-human/apply/{id}", s.applyPage).Methods("GET")
-	r.HandleFunc("/verified-human/apply/{id}/options", s.postJSON(func(email string, r *http.Request, _ []byte) (any, error) {
-		return s.beginApply(email, mux.Vars(r)["id"])
+	const pull = "/verified-human/apply/{owner}/{repo}/{num:[0-9]+}"
+	r.HandleFunc(pull, s.applyPage).Methods("GET")
+	r.HandleFunc(pull+"/options", s.postJSON(func(email string, r *http.Request, _ []byte) (any, error) {
+		return s.beginApply(email, pullRefOf(r))
 	})).Methods("POST")
-	r.HandleFunc("/verified-human/apply/{id}", s.postJSON(func(email string, r *http.Request, body []byte) (any, error) {
-		return map[string]any{}, s.finishApply(email, mux.Vars(r)["id"], body)
+	r.HandleFunc(pull, s.postJSON(func(email string, r *http.Request, body []byte) (any, error) {
+		return map[string]any{}, s.finishApply(email, pullRefOf(r), body)
 	})).Methods("POST")
-	r.HandleFunc("/verified-human/apply/{id}/plan", s.postJSON(func(email string, r *http.Request, _ []byte) (any, error) {
-		return map[string]any{}, s.planAgain(email, mux.Vars(r)["id"])
-	})).Methods("POST")
+}
+
+func pullRefOf(r *http.Request) PullRef {
+	v := mux.Vars(r)
+	num, _ := strconv.Atoi(v["num"])
+	return PullRef{Repo: v["owner"] + "/" + v["repo"], Num: num}
 }
 
 // postJSON wraps a JSON endpoint. It requires a signed-in identity and a JSON
@@ -85,47 +86,81 @@ func (s *Service) postJSON(fn func(email string, r *http.Request, body []byte) (
 	}
 }
 
-type keyView struct {
-	Key
-	KeyID       string
-	CanActivate bool
-	CanDelete   bool
-}
-
 func (s *Service) keysPage(w http.ResponseWriter, r *http.Request) {
 	email, err := s.identity(r)
 	if err != nil {
 		http.Error(w, "sign in first", http.StatusUnauthorized)
 		return
 	}
-	all, err := s.store.keys()
+	keys, err := s.keysOwnedBy(email)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	admin := s.isAdmin(email)
-	ownActive := false
-	for _, k := range all {
-		ownActive = ownActive || (k.Owner == email && k.Active)
+	slices.SortFunc(keys, func(a, b Key) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	link, linked, err := s.store.link(email)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
-	var views []keyView
-	for _, k := range all {
-		if k.Owner != email && !admin {
-			continue
-		}
-		mine := k.Owner == email
-		views = append(views, keyView{Key: k, KeyID: k.ID(), CanActivate: !k.Active && ownActive, CanDelete: mine || admin})
-	}
-	slices.SortFunc(views, func(a, b keyView) int {
-		return strings.Compare(a.Owner+a.CreatedAt.String(), b.Owner+b.CreatedAt.String())
-	})
 	render(w, "keys", map[string]any{
 		"Email":     email,
-		"Login":     s.cfg.Users[email],
-		"Admin":     admin,
-		"CanEnroll": s.mayEnroll(email),
-		"Keys":      views,
+		"Login":     link.Login,
+		"Linked":    linked,
+		"CanEnroll": s.mayEnroll(email) == nil,
+		"Keys":      keys,
+		"Error":     r.URL.Query().Get("error"),
 	})
+}
+
+func (s *Service) githubStart(w http.ResponseWriter, r *http.Request) {
+	email, err := s.identity(r)
+	if err != nil {
+		http.Error(w, "sign in first", http.StatusUnauthorized)
+		return
+	}
+	u, err := s.githubSignInURL(email)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, u, http.StatusFound)
+}
+
+func (s *Service) githubCallback(w http.ResponseWriter, r *http.Request) {
+	email, err := s.identity(r)
+	if err != nil {
+		http.Error(w, "sign in first", http.StatusUnauthorized)
+		return
+	}
+	q := r.URL.Query()
+	if _, err := s.finishGitHubSignIn(email, q.Get("state"), q.Get("code")); err != nil {
+		http.Redirect(w, r, "/verified-human/keys?error="+url.QueryEscape(err.Error()), http.StatusFound)
+		return
+	}
+	http.Redirect(w, r, "/verified-human/keys", http.StatusFound)
+}
+
+type pullView struct {
+	Pull
+	Path     string
+	Pending  int
+	Applying string
+	Error    string
+}
+
+func (s *Service) view(p Pull) pullView {
+	v := pullView{Pull: p, Path: applyPath(p.Repo, p.Num)}
+	for _, proj := range p.Projects {
+		if proj.Pending {
+			v.Pending++
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ref := PullRef{p.Repo, p.Num}
+	v.Applying, v.Error = s.applying[ref], s.lastError[ref]
+	return v
 }
 
 func (s *Service) applyListPage(w http.ResponseWriter, r *http.Request) {
@@ -134,36 +169,25 @@ func (s *Service) applyListPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "sign in first", http.StatusUnauthorized)
 		return
 	}
-	deps, err := s.store.deployments()
+	refs, err := s.cfg.Runner.PendingPulls()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// Waiting and busy projects first, then the rest by most recent change.
-	rank := map[string]int{StatePlanned: 0, StateApplying: 1, StatePlanning: 1, StateApplyFailed: 2, StatePlanFailed: 2}
-	slices.SortFunc(deps, func(a, b Deployment) int {
-		ra, oka := rank[a.State]
-		rb, okb := rank[b.State]
-		if !oka {
-			ra = 3
-		}
-		if !okb {
-			rb = 3
-		}
-		if ra != rb {
-			return ra - rb
-		}
-		return b.UpdatedAt.Compare(a.UpdatedAt)
-	})
-	waiting := 0
+	var pulls []pullView
+	var failed []string
 	busy := false
-	for _, d := range deps {
-		if d.State == StatePlanned {
-			waiting++
+	for _, ref := range refs {
+		p, err := s.cfg.Runner.Pull(ref.Repo, ref.Num)
+		if err != nil {
+			failed = append(failed, fmt.Sprintf("%s#%d: %s", ref.Repo, ref.Num, err))
+			continue
 		}
-		busy = busy || d.State == StatePlanning || d.State == StateApplying
+		v := s.view(p)
+		busy = busy || v.Applying != ""
+		pulls = append(pulls, v)
 	}
-	render(w, "list", map[string]any{"Email": email, "Deployments": deps, "Waiting": waiting, "Busy": busy})
+	render(w, "list", map[string]any{"Email": email, "Pulls": pulls, "Failed": failed, "Busy": busy})
 }
 
 func (s *Service) applyPage(w http.ResponseWriter, r *http.Request) {
@@ -172,25 +196,21 @@ func (s *Service) applyPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "sign in first", http.StatusUnauthorized)
 		return
 	}
-	d, found, err := s.store.deployment(mux.Vars(r)["id"])
+	ref := pullRefOf(r)
+	p, err := s.cfg.Runner.Pull(ref.Repo, ref.Num)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	if !found {
-		http.NotFound(w, r)
-		return
-	}
-	login, mayErr := s.loginMayApply(email, d.ID())
-	keys, _ := s.activeKeys(email)
+	login, mayErr := s.loginMayApply(email, ref.Repo)
+	keys, _ := s.keysOwnedBy(email)
 	render(w, "apply", map[string]any{
-		"D":        d,
+		"P":        s.view(p),
 		"Email":    email,
 		"Login":    login,
 		"MayApply": mayErr == nil,
 		"Why":      strings.TrimPrefix(errText(mayErr), errForbidden.Error()+": "),
 		"HasKey":   len(keys) > 0,
-		"Busy":     d.State == StatePlanning || d.State == StateApplying,
 	})
 }
 
@@ -210,38 +230,7 @@ func render(w http.ResponseWriter, name string, data any) {
 	}
 }
 
-func pullURL(repo string, num int) string {
-	return fmt.Sprintf("https://github.com/%s/pull/%d", repo, num)
-}
-
-func stateLabel(state string) string {
-	switch state {
-	case StatePlanning:
-		return "Planning…"
-	case StatePlanned:
-		return "Waiting to apply"
-	case StateNoChanges:
-		return "No changes"
-	case StatePlanFailed:
-		return "Plan failed"
-	case StateApplying:
-		return "Applying…"
-	case StateApplied:
-		return "Applied"
-	case StateApplyFailed:
-		return "Apply failed"
-	}
-	return state
-}
-
-func shortSHA(s string) string {
-	if len(s) > 12 {
-		return s[:12]
-	}
-	return s
-}
-
-var pages = template.Must(template.New("").Funcs(template.FuncMap{"short": shortSHA, "pullURL": pullURL, "label": stateLabel}).Parse(`
+var pages = template.Must(template.New("").Funcs(template.FuncMap{"short": shortSHA}).Parse(`
 {{define "head"}}<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Atlantis · {{.}}</title>
@@ -306,108 +295,99 @@ async function registerKey(name) {
       transports: r.getTransports ? r.getTransports() : []}});
 }
 async function run(btn, work) {
-  btn.disabled = true; say('Touch your security key or confirm with your passkey…');
+  btn.disabled = true; say('Confirm with your passkey…');
   try { await work(); } catch (e) { say(e.message || String(e), 'err'); btn.disabled = false; }
 }
 </script>{{end}}
 
-{{define "nav"}}<nav><a href="/verified-human/apply">Apply</a><a href="/verified-human/keys">Security keys</a></nav>{{end}}
+{{define "nav"}}<nav><a href="/verified-human/apply">Apply</a><a href="/verified-human/keys">Passkeys</a></nav>{{end}}
 
 {{define "list"}}{{template "head" "Apply"}}
 {{if .Busy}}<script>setTimeout(() => location.reload(), 4000)</script>{{end}}
 {{template "nav"}}
-<h1>Apply merged changes</h1>
-<p class="sub">{{if .Waiting}}{{.Waiting}} project{{if ne .Waiting 1}}s have{{else}} has{{end}} merged changes that aren't applied yet.{{else}}Every merged change is applied.{{end}} Each apply needs a tap on your security key.</p>
+<h1>Apply pull requests</h1>
+<p class="sub">Atlantis applies a pull request's plans and then merges it, so its infrastructure and code land together. Each apply needs your passkey.</p>
 <div class="card"><table>
-<tr><th>Project</th><th>Status</th><th>Changes</th><th>Merged PRs</th></tr>
-{{range .Deployments}}<tr>
-<td><a href="/verified-human/apply/{{.ID}}">{{if .ProjectName}}{{.ProjectName}}{{else}}{{.RepoRelDir}}{{end}}</a><br><small>{{.Repo}} · {{.RepoRelDir}} · {{.Workspace}}</small></td>
-<td><span class="pill {{.State}}">{{label .State}}</span></td>
-<td>{{.PlanSummary}}</td>
-<td>{{$repo := .Repo}}{{range .MergedPulls}}<a href="{{pullURL $repo .}}">#{{.}}</a> {{end}}</td>
-</tr>{{else}}<tr><td colspan="4">Nothing has merged yet. Merged pull requests that change Terraform show up here.</td></tr>{{end}}
+<tr><th>Pull request</th><th>Status</th><th>Projects</th></tr>
+{{range .Pulls}}<tr>
+<td><a href="{{.Path}}">{{.Repo}}#{{.Num}}</a><br><small>{{.Title}} · @{{.Author}}</small></td>
+<td>{{if .Applying}}<span class="pill applying">Applying…</span>{{else if .Error}}<span class="pill apply-failed">Apply failed</span>{{else if .Blocker}}<span class="pill">Not ready</span>{{else}}<span class="pill planned">Ready to apply</span>{{end}}</td>
+<td>{{range .Projects}}{{.Name}}{{if .Summary}}: {{.Summary}}{{end}}<br>{{end}}</td>
+</tr>{{else}}<tr><td colspan="3">No pull request has plans waiting. Open one that changes Terraform and Atlantis plans it.</td></tr>{{end}}
 </table></div>
+{{range .Failed}}<p class="err">{{.}}</p>{{end}}
 </main></body></html>{{end}}
 
 {{define "apply"}}{{template "head" "Apply"}}
-{{if .Busy}}<script>setTimeout(() => location.reload(), 4000)</script>{{end}}
+{{if .P.Applying}}<script>setTimeout(() => location.reload(), 4000)</script>{{end}}
 {{template "nav"}}
-<h1>{{if .D.ProjectName}}{{.D.ProjectName}}{{else}}{{.D.RepoRelDir}}{{end}} <span class="pill {{.D.State}}">{{label .D.State}}</span></h1>
-<p class="sub">{{.D.Repo}} · {{.D.RepoRelDir}} · workspace {{.D.Workspace}}</p>
+<h1>{{.P.Title}}</h1>
+<p class="sub"><a href="{{.P.URL}}">{{.P.Repo}}#{{.P.Num}}</a> by @{{.P.Author}} · head <code>{{short .P.HeadCommit}}</code></p>
 <div class="card"><table>
-<tr><th>Branch</th><td><code>{{.D.Ref}}</code>{{if .D.Commit}} at <code>{{short .D.Commit}}</code>{{end}}</td></tr>
-<tr><th>Merged PRs</th><td>{{$repo := .D.Repo}}{{range .D.MergedPulls}}<a href="{{pullURL $repo .}}">#{{.}}</a> {{end}}</td></tr>
-{{if .D.PlanSummary}}<tr><th>Changes</th><td>{{.D.PlanSummary}}</td></tr>{{end}}
-{{if .D.PlanHash}}<tr><th>Plan hash</th><td><code>{{.D.PlanHash}}</code></td></tr>{{end}}
-{{if .D.AppliedBy}}<tr><th>Last applied by</th><td>@{{.D.AppliedBy}}</td></tr>{{end}}
+<tr><th>Project</th><th>Status</th><th>Changes</th><th>Plan hash</th></tr>
+{{range .P.Projects}}<tr><td>{{.Name}}<br><small>{{.RepoRelDir}} · {{.Workspace}}</small></td><td>{{.Status}}</td><td>{{.Summary}}</td><td>{{if .PlanHash}}<code>{{short .PlanHash}}</code>{{end}}</td></tr>{{end}}
 </table></div>
-{{if eq .D.State "planned"}}
-{{if and .MayApply .HasKey}}
-<p>Your key will sign this exact plan of <code>{{short .D.Commit}}</code>. Atlantis applies it only if the plan file still matches.</p>
-<button id="apply">Apply with security key</button> <button id="plan" class="secondary">Plan again</button>
-{{else if not .MayApply}}<p class="warn">You're signed in as {{.Email}} and can't apply this project: {{.Why}}.</p>
-{{else}}<p class="warn">You need an active security key to apply. <a href="/verified-human/keys">Register one</a> and have it activated.</p>{{end}}
-{{else if or (eq .D.State "plan-failed") (eq .D.State "apply-failed") (eq .D.State "applied") (eq .D.State "no-changes")}}
-{{if .MayApply}}<button id="plan" class="secondary">Plan again</button>{{end}}
+{{if .P.Applying}}<p class="ok">@{{.P.Applying}} is applying this pull request. Atlantis merges it once every project applies.</p>
+{{else if .P.Blocker}}<p class="warn">Not ready to apply: {{.P.Blocker}}.</p>
+{{else if not .MayApply}}<p class="warn">You're signed in as {{.Email}} and can't apply: {{.Why}}.</p>
+{{else if not .HasKey}}<p class="warn">You need a passkey to apply. <a href="/verified-human/keys">Add one</a>.</p>
+{{else}}
+<p>Your passkey signs these {{.P.Pending}} plan{{if ne .P.Pending 1}}s{{end}} at <code>{{short .P.HeadCommit}}</code>. Atlantis applies exactly them, then merges the pull request. A new push cancels the approval.</p>
+<button id="apply">Apply and merge with passkey</button>
 {{end}}
+{{if .P.Error}}<p class="err">The last apply failed: {{.P.Error}}</p>{{end}}
 <div id="status"></div>
-{{if .D.Output}}<h3>{{if eq .D.State "plan-failed"}}Plan error{{else}}Apply output{{end}}</h3><pre>{{.D.Output}}</pre>{{end}}
-{{if .D.PlanOutput}}<h3>Plan</h3><pre>{{.D.PlanOutput}}</pre>{{end}}
+<p><small>Full plans and apply output are in the <a href="{{.P.URL}}">pull request's comments</a>.</small></p>
 {{template "script"}}
 <script>
 const applyBtn = document.getElementById('apply');
 if (applyBtn) applyBtn.onclick = () => run(applyBtn, async () => {
-  await assertWithKey('/verified-human/apply/{{.D.ID}}/options', '/verified-human/apply/{{.D.ID}}');
+  await assertWithKey('{{.P.Path}}/options', '{{.P.Path}}');
   say('Approved. Atlantis is applying.', 'ok');
   setTimeout(() => location.reload(), 1000);
 });
-const planBtn = document.getElementById('plan');
-if (planBtn) planBtn.onclick = async () => {
-  planBtn.disabled = true;
-  try { await post('/verified-human/apply/{{.D.ID}}/plan'); location.reload(); } catch (e) { say(e.message, 'err'); planBtn.disabled = false; }
-};
 </script>
 </main></body></html>{{end}}
 
-{{define "keys"}}{{template "head" "Security keys"}}
+{{define "keys"}}{{template "head" "Passkeys"}}
 {{template "nav"}}
-<h1>Security keys</h1>
-<p class="sub">Signed in as {{.Email}}{{if .Login}} (GitHub @{{.Login}}){{end}}{{if .Admin}} · admin{{end}}. Only hardware security keys such as YubiKeys work. A new key can apply once one of your active keys{{if not .Admin}}, or an admin,{{end}} activates it.</p>
-{{if .CanEnroll}}
+<h1>Passkeys</h1>
+<p class="sub">Signed in as {{.Email}}{{if .Linked}}, GitHub @{{.Login}}{{end}}. Any passkey that asks for your fingerprint, face, or PIN works, such as Touch ID, Windows Hello, or a YubiKey.</p>
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}
 <div class="card">
-<input id="name" placeholder="Key name, such as YubiKey 5C" maxlength="60">
-<button id="register">Register a key</button>
-</div>
+{{if .CanEnroll}}
+<input id="name" placeholder="Passkey name, such as MacBook Touch ID" maxlength="60">
+<button id="register">Add a passkey</button>
 {{else}}
-<p class="warn">Your account isn't set up to approve applies. Ask an Atlantis admin to add you.</p>
+<p>{{if .Linked}}To add a passkey, sign in with GitHub again.{{else}}Sign in with GitHub so Atlantis knows which GitHub account is yours. Your GitHub teams decide what you can apply.{{end}}</p>
+<a href="/verified-human/github/start"><button>Sign in with GitHub</button></a>
 {{end}}
+</div>
 <div class="card"><table>
-<tr><th>Key</th>{{if .Admin}}<th>Owner</th>{{end}}<th>Status</th><th></th></tr>
-{{range .Keys}}<tr>
-<td>{{.Name}}<br><small>added {{.CreatedAt.Format "2006-01-02"}}</small></td>
-{{if $.Admin}}<td>{{.Owner}}</td>{{end}}
-<td>{{if .Active}}<span class="ok">Active</span><br><small>by {{.ActivatedBy}}</small>{{else}}<span class="warn">Waiting for activation</span>{{end}}</td>
-<td>{{if .CanActivate}}<button class="small" data-activate="{{.KeyID}}">Activate</button> {{end}}{{if .CanDelete}}<button class="small danger" data-delete="{{.KeyID}}">Remove</button>{{end}}</td>
-</tr>{{else}}<tr><td colspan="4">No keys yet.</td></tr>{{end}}
+<tr><th>Passkey</th><th>Added</th><th></th></tr>
+{{range .Keys}}<tr><td>{{.Name}}</td><td>{{.CreatedAt.Format "2006-01-02"}}</td><td><button class="small danger" data-delete="{{.ID}}">Remove</button></td></tr>
+{{else}}<tr><td colspan="3">No passkeys yet.</td></tr>{{end}}
 </table></div>
 <div id="status"></div>
 {{template "script"}}
 <script>
 const reg = document.getElementById('register');
 if (reg) reg.onclick = () => run(reg, async () => {
-  const res = await registerKey(document.getElementById('name').value);
-  say(res.active ? 'Key registered and active.' : 'Key registered. It needs activation before it can approve applies.', 'ok');
-  setTimeout(() => location.reload(), 1200);
+  await registerKey(document.getElementById('name').value);
+  say('Passkey added.', 'ok');
+  setTimeout(() => location.reload(), 1000);
 });
-document.querySelectorAll('[data-activate]').forEach(b => b.onclick = () => run(b, async () => {
-  const id = b.dataset.activate;
-  await assertWithKey('/verified-human/keys/' + id + '/activate/options', '/verified-human/keys/' + id + '/activate');
-  location.reload();
-}));
 document.querySelectorAll('[data-delete]').forEach(b => b.onclick = async () => {
-  if (!confirm('Remove this key? It will no longer approve applies.')) return;
+  if (!confirm('Remove this passkey? It will no longer approve applies.')) return;
   try { await post('/verified-human/keys/' + b.dataset.delete + '/delete'); location.reload(); } catch (e) { say(e.message, 'err'); }
 });
 </script>
 </main></body></html>{{end}}
 `))
+
+func shortSHA(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
+}

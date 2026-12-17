@@ -5,9 +5,11 @@ package events_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-github/v88/github"
@@ -119,8 +121,10 @@ func TestApplyCommandRunner_IsLocked(t *testing.T) {
 func TestApplyCommandRunner_VerifiedHumanRefusesCommentApply(t *testing.T) {
 	RegisterMockTestingT(t)
 	vcsClient := setup(t)
-	applyCommandRunner.VerifiedHumanApplyURL = "https://atlantis.example.com/verified-human/apply"
-	defer func() { applyCommandRunner.VerifiedHumanApplyURL = "" }()
+	applyCommandRunner.VerifiedHumanApplyURL = func(repo string, num int) string {
+		return fmt.Sprintf("https://atlantis.example.com/verified-human/apply/%s/%d", repo, num)
+	}
+	defer func() { applyCommandRunner.VerifiedHumanApplyURL = nil }()
 	modelPull := models.PullRequest{BaseRepo: testdata.GithubRepo, State: models.OpenPullState, Num: testdata.Pull.Num}
 	ctx := &command.Context{
 		User:     testdata.User,
@@ -134,8 +138,60 @@ func TestApplyCommandRunner_VerifiedHumanRefusesCommentApply(t *testing.T) {
 	applyCommandRunner.Run(ctx, &events.CommentCommand{Name: command.Apply})
 
 	vcsClient.VerifyWasCalledOnce().CreateComment(Any[logging.SimpleLogging](), Eq(testdata.GithubRepo), Eq(modelPull.Num),
-		Eq("**Atlantis doesn't apply from comments.** Merge this pull request, then apply it with your security key at https://atlantis.example.com/verified-human/apply."), Eq("apply"))
+		Eq(fmt.Sprintf("**Atlantis doesn't apply from comments.** Apply and merge this pull request with your passkey at https://atlantis.example.com/verified-human/apply/%s/%d.", testdata.GithubRepo.FullName, modelPull.Num)), Eq("apply"))
 	projectCommandBuilder.VerifyWasCalled(Never()).BuildApplyCommands(Any[*command.Context](), Any[*events.CommentCommand]())
+}
+
+// An apply carrying a passkey approval runs only at the approved head, and
+// marks each project with the plan hash the passkey signed for it. A project
+// the approval doesn't name gets no hash, so its verified_human requirement
+// fails.
+func TestApplyCommandRunner_VerifiedHumanApprovalBindsHeadAndPlans(t *testing.T) {
+	approved := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, liveHead := range []string{approved, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"} {
+		t.Run(liveHead[:1], func(t *testing.T) {
+			RegisterMockTestingT(t)
+			setup(t, func(tc *TestConfig) {
+				tc.livePullHeadFetcher = fakeLivePullHeadFetcher{head: liveHead}
+			})
+			applyCommandRunner.VerifiedHumanApplyURL = func(string, int) string { return "https://atlantis.example.com/apply" }
+			defer func() { applyCommandRunner.VerifiedHumanApplyURL = nil }()
+			ctx := &command.Context{
+				User:     testdata.User,
+				Log:      logging.NewNoopLogger(t),
+				Scope:    metricstest.NewLoggingScope(t, logging.NewNoopLogger(t), "atlantis"),
+				Pull:     models.PullRequest{BaseRepo: testdata.GithubRepo, State: models.OpenPullState, Num: testdata.Pull.Num, HeadCommit: approved},
+				HeadRepo: testdata.GithubRepo,
+				Trigger:  command.CommentTrigger,
+			}
+			cmd := &events.CommentCommand{Name: command.Apply, VerifiedHuman: &events.VerifiedHumanApproval{
+				HeadCommit: approved,
+				PlanHashes: map[string]string{events.VerifiedHumanProjectKey("prod", "default", "prod"): "hash-prod"},
+			}}
+			When(projectCommandBuilder.BuildApplyCommands(ctx, cmd)).ThenReturn([]command.ProjectContext{
+				{CommandName: command.Apply, RepoRelDir: "prod", Workspace: "default", ProjectName: "prod"},
+				{CommandName: command.Apply, RepoRelDir: "dns", Workspace: "default", ProjectName: "dns"},
+			}, nil)
+			var mu sync.Mutex
+			got := map[string]string{}
+			When(projectCommandRunner.Apply(Any[command.ProjectContext]())).Then(func(params []Param) ReturnValues {
+				p := params[0].(command.ProjectContext)
+				mu.Lock()
+				got[p.ProjectName] = p.VerifiedHumanPlanHash
+				mu.Unlock()
+				return ReturnValues{command.ProjectCommandOutput{ApplySuccess: "applied"}}
+			})
+
+			applyCommandRunner.Run(ctx, cmd)
+
+			if liveHead != approved {
+				Assert(t, ctx.CommandHasErrors, "expected an apply at another head to fail")
+				projectCommandBuilder.VerifyWasCalled(Never()).BuildApplyCommands(Any[*command.Context](), Any[*events.CommentCommand]())
+				return
+			}
+			Equals(t, map[string]string{"prod": "hash-prod", "dns": ""}, got)
+		})
+	}
 }
 
 func TestApplyCommandRunner_IsSilenced(t *testing.T) {

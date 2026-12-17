@@ -1156,53 +1156,25 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 	}
 
 	var verifiedHuman *verifiedhuman.Service
-	if userConfig.VerifiedHumanUsers != "" {
-		users, err := verifiedhuman.ParseUsers(userConfig.VerifiedHumanUsers)
-		if err != nil {
-			return nil, fmt.Errorf("parsing --verified-human-users: %w", err)
-		}
-		var admins []string
-		for a := range strings.SplitSeq(userConfig.VerifiedHumanAdmins, ",") {
-			if a = strings.TrimSpace(a); a != "" {
-				admins = append(admins, a)
-			}
-		}
+	if userConfig.VerifiedHumanGitHubClientID != "" {
 		verifiedHuman, err = verifiedhuman.NewService(verifiedhuman.Config{
-			DataDir: userConfig.DataDir,
-			SiteURL: parsedURL,
-			Users:   users,
-			Admins:  admins,
-			ALBARN:  userConfig.VerifiedHumanALBARN,
-			Runner:  &controllers.VerifiedHumanRunner{API: apiController, TeamAllowlistChecker: teamAllowlistChecker},
+			DataDir:            userConfig.DataDir,
+			SiteURL:            parsedURL,
+			ALBARN:             userConfig.VerifiedHumanALBARN,
+			GitHubClientID:     userConfig.VerifiedHumanGitHubClientID,
+			GitHubClientSecret: userConfig.VerifiedHumanGitHubClientSecret,
+			Runner: &controllers.VerifiedHumanRunner{
+				API:                  apiController,
+				PullGetter:           githubClient,
+				PullStatuses:         database,
+				CommandRunner:        commandRunner,
+				TeamAllowlistChecker: teamAllowlistChecker,
+			},
 		})
 		if err != nil {
 			return nil, err
 		}
-		applyCommandRunner.VerifiedHumanApplyURL = verifiedHuman.ApplyPageURL()
-		eventsController.MergedPullHandler = func(logger logging.SimpleLogging, baseRepo models.Repo, pull models.PullRequest) {
-			status, err := database.GetPullStatus(pull)
-			if err != nil || status == nil {
-				logger.Warn("no recorded plans for merged pull request, so nothing to apply: %v", err)
-				return
-			}
-			var projects []verifiedhuman.ProjectRef
-			for _, p := range status.Projects {
-				projects = append(projects, verifiedhuman.ProjectRef{ProjectName: p.ProjectName, RepoRelDir: p.RepoRelDir, Workspace: p.Workspace})
-			}
-			if len(projects) == 0 {
-				return
-			}
-			if err := verifiedHuman.Merged(baseRepo.FullName, pull.BaseBranch, pull.Num, projects); err != nil {
-				logger.Err("recording merged pull request for apply: %s", err)
-				return
-			}
-			msg := fmt.Sprintf("**Merged.** Atlantis is planning `%s` for the projects this pull request changed. Apply them with your security key at %s.", pull.BaseBranch, verifiedHuman.ApplyPageURL())
-			go func() {
-				if err := vcsClient.CreateComment(logger, baseRepo, pull.Num, msg, command.Apply.String()); err != nil {
-					logger.Err("unable to comment on pull request: %s", err)
-				}
-			}()
-		}
+		applyCommandRunner.VerifiedHumanApplyURL = verifiedHuman.ApplyPageURL
 	}
 
 	server := &Server{

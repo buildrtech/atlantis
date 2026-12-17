@@ -1755,18 +1755,6 @@ Name used to identify Atlantis when updating a pull request status. Defaults to 
 This is useful when running multiple Atlantis servers against a single repository so you can
 give each Atlantis server its own unique name to prevent the statuses clashing.
 
-### `--verified-human-admins`
-
-```bash
-atlantis server --verified-human-admins="alice@example.com"
-# or
-ATLANTIS_VERIFIED_HUMAN_ADMINS="alice@example.com"
-```
-
-Comma-separated emails that may activate anyone's security key for
-[`verified_human`](command-requirements.md#verified-human) applies. While no admin has an
-active key, an admin's first registered key is active at once, which bootstraps the system.
-
 ### `--verified-human-alb-arn`
 
 ```bash
@@ -1775,21 +1763,32 @@ atlantis server --verified-human-alb-arn="arn:aws:elasticloadbalancing:us-east-1
 ATLANTIS_VERIFIED_HUMAN_ALB_ARN="arn:aws:elasticloadbalancing:..."
 ```
 
-ARN of the AWS Application Load Balancer that signs users in with OIDC in front of Atlantis. The key approval
-pages read the user's email from the load balancer's signed `x-amzn-oidc-data` header and reject tokens that
-this load balancer didn't sign. Required with `--verified-human-users`.
+ARN of the AWS Application Load Balancer that signs users in with OIDC in front of Atlantis. The passkey and apply
+pages read the user's email from the load balancer's signed `x-amzn-oidc-data` header and reject tokens that this
+load balancer didn't sign. Required with `--verified-human-github-client-id`.
 
-### `--verified-human-users`
+### `--verified-human-github-client-id`
 
 ```bash
-atlantis server --verified-human-users="alice@example.com:alice-gh,bob@example.com:bob-gh"
+atlantis server --verified-human-github-client-id="Iv23liExample"
 # or
-ATLANTIS_VERIFIED_HUMAN_USERS="alice@example.com:alice-gh,bob@example.com:bob-gh"
+ATLANTIS_VERIFIED_HUMAN_GITHUB_CLIENT_ID="Iv23liExample"
 ```
 
-Comma-separated `email:github-login` pairs of people who may apply merged changes with a security key. Setting it
-turns on [`verified_human`](command-requirements.md#verified-human) applies and turns off applies from comments.
-Atlantis checks the mapped GitHub login against [`--gh-team-allowlist`](#gh-team-allowlist) for `apply`.
+Client ID of a GitHub App or OAuth app whose callback URL is `<atlantis-url>/verified-human/github/callback`. People
+sign in with it so Atlantis learns their GitHub login. Setting it turns on
+[`verified_human`](command-requirements.md#verified-human) applies and turns off applies from comments. Atlantis checks
+each login against [`--gh-team-allowlist`](#gh-team-allowlist) for `apply`.
+
+### `--verified-human-github-client-secret`
+
+```bash
+atlantis server --verified-human-github-client-secret="..."
+# or
+ATLANTIS_VERIFIED_HUMAN_GITHUB_CLIENT_SECRET="..."
+```
+
+Client secret of the app named by [`--verified-human-github-client-id`](#verified-human-github-client-id).
 
 ### `--web-basic-auth`
 

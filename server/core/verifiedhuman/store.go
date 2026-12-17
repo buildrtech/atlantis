@@ -16,22 +16,25 @@ import (
 )
 
 const (
-	storeFileName     = "verified-human.db"
-	keysBucket        = "keys"
-	approvalsBucket   = "approvals"
-	deploymentsBucket = "deployments"
+	storeFileName   = "verified-human.db"
+	keysBucket      = "keys"
+	approvalsBucket = "approvals"
+	linksBucket     = "github-links"
 )
 
-// Key is a registered WebAuthn credential. A key can approve applies only
-// once it is active.
+// Key is a registered passkey.
 type Key struct {
-	Owner       string              `json:"owner"`
-	Name        string              `json:"name"`
-	Credential  webauthn.Credential `json:"credential"`
-	Active      bool                `json:"active"`
-	CreatedAt   time.Time           `json:"created_at"`
-	ActivatedBy string              `json:"activated_by,omitempty"`
-	ActivatedAt time.Time           `json:"activated_at,omitzero"`
+	Owner      string              `json:"owner"`
+	Name       string              `json:"name"`
+	Credential webauthn.Credential `json:"credential"`
+	CreatedAt  time.Time           `json:"created_at"`
+}
+
+// Link records the GitHub login a signed-in email last signed in to GitHub as.
+type Link struct {
+	Email    string    `json:"email"`
+	Login    string    `json:"login"`
+	LinkedAt time.Time `json:"linked_at"`
 }
 
 // ID is the credential ID in base64url, as browsers report it.
@@ -39,13 +42,15 @@ func (k Key) ID() string {
 	return base64.RawURLEncoding.EncodeToString(k.Credential.ID)
 }
 
-// ApprovalRecord is the durable audit entry for one key-approved apply. It
-// keeps the browser's raw assertion so anyone holding the key's public key can
-// check the signature again later: the challenge it signed is Challenge, which
-// approvalChallenge derives from Deployment, Login, ID, and Expires.
+// ApprovalRecord is the durable audit entry for one passkey-approved apply.
+// It keeps the browser's raw assertion so anyone holding the passkey's public
+// key can check the signature again later: the challenge it signed is
+// Challenge, which approvalChallenge derives from the other fields.
 type ApprovalRecord struct {
 	ID         string          `json:"id"`
-	Deployment Deployment      `json:"deployment"`
+	Repo       string          `json:"repo"`
+	PullNum    int             `json:"pull_num"`
+	Approval   Approval        `json:"approval"`
 	Login      string          `json:"login"`
 	Expires    time.Time       `json:"expires"`
 	Challenge  []byte          `json:"challenge"`
@@ -68,7 +73,7 @@ func openStore(dataDir string) (*store, error) {
 		return nil, fmt.Errorf("opening verified human store: %w", err)
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{keysBucket, approvalsBucket, deploymentsBucket} {
+		for _, name := range []string{keysBucket, approvalsBucket, linksBucket} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}
@@ -141,41 +146,26 @@ func (s *store) putApproval(r ApprovalRecord) error {
 	})
 }
 
-func (s *store) putDeployment(d Deployment) error {
-	b, err := json.Marshal(d)
+func (s *store) putLink(l Link) error {
+	b, err := json.Marshal(l)
 	if err != nil {
-		return fmt.Errorf("encoding deployment: %w", err)
+		return fmt.Errorf("encoding GitHub link: %w", err)
 	}
 	return s.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte(deploymentsBucket)).Put([]byte(d.ID()), b)
+		return tx.Bucket([]byte(linksBucket)).Put([]byte(l.Email), b)
 	})
 }
 
-func (s *store) deployment(id string) (Deployment, bool, error) {
-	var d Deployment
+func (s *store) link(email string) (Link, bool, error) {
+	var l Link
 	var found bool
 	err := s.db.View(func(tx *bolt.Tx) error {
-		v := tx.Bucket([]byte(deploymentsBucket)).Get([]byte(id))
+		v := tx.Bucket([]byte(linksBucket)).Get([]byte(email))
 		if v == nil {
 			return nil
 		}
 		found = true
-		return json.Unmarshal(v, &d)
+		return json.Unmarshal(v, &l)
 	})
-	return d, found, err
-}
-
-func (s *store) deployments() ([]Deployment, error) {
-	var out []Deployment
-	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte(deploymentsBucket)).ForEach(func(_, v []byte) error {
-			var d Deployment
-			if err := json.Unmarshal(v, &d); err != nil {
-				return fmt.Errorf("decoding deployment: %w", err)
-			}
-			out = append(out, d)
-			return nil
-		})
-	})
-	return out, err
+	return l, found, err
 }

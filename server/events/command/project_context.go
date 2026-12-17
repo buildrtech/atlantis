@@ -98,10 +98,10 @@ type ProjectContext struct {
 	// ExpectedPlanHash is the SHA-256 hash of the plan file apply will use.
 	// The runner sets it after PlanStore.Load. A later change fails apply.
 	ExpectedPlanHash string
-	// VerifiedHumanPlanHash is the plan hash the commenter approved with a
-	// WebAuthn key. Only the apply command's verified_human gate sets it, after
-	// it consumes a matching approval. Apply refuses a verified_human project
-	// unless it equals the hash the apply step will enforce.
+	// VerifiedHumanPlanHash is the plan hash a person approved with a passkey
+	// on the verified-human apply page. Only an apply carrying that approval
+	// sets it. Apply refuses a verified_human project unless it equals the
+	// hash the apply step will enforce.
 	VerifiedHumanPlanHash string
 	// RequiresAtlantisManagedPlanFile is true when this project's workflow uses
 	// the built-in plan or apply step, meaning Atlantis owns the convention plan

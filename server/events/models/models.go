@@ -866,9 +866,10 @@ type ProjectStatus struct {
 	// still be applied and cleared once it has been applied or discarded.
 	// Empty for statuses written before hashes were recorded and for
 	// workflows whose plan stage manages its own plan file.
-	PlanHash string // PlanSummary is the plan's one-line change summary, such as "Plan: 1 to
+	PlanHash string
+	// PlanSummary is the plan's one-line change summary, such as "Plan: 1 to
 	// add, 0 to change, 0 to destroy.", kept and cleared with PlanHash. The
-	// verified_human approval page shows it next to the hash being approved.
+	// verified_human apply page shows it next to the hash being approved.
 	PlanSummary string
 }
 

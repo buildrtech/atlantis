@@ -42,135 +42,135 @@ const (
 // 3. Add your flag's description and default to stringFlags, stringSliceFlags, intFlags, or boolFlags.
 const (
 	// Flag names.
-	ADWebhookPasswordFlag            = "azuredevops-webhook-password" // nolint: gosec
-	ADWebhookUserFlag                = "azuredevops-webhook-user"
-	ADTokenFlag                      = "azuredevops-token" // nolint: gosec
-	ADUserFlag                       = "azuredevops-user"
-	ADHostnameFlag                   = "azuredevops-hostname"
-	AllowCommandsFlag                = "allow-commands"
-	BlockedExtraArgsFlag             = "blocked-extra-args"
-	AllowForkPRsFlag                 = "allow-fork-prs"
-	AtlantisURLFlag                  = "atlantis-url"
-	AutoDiscoverModeFlag             = "autodiscover-mode"
-	AutomergeFlag                    = "automerge"
-	AutomergeMethodFlag              = "automerge-method"
-	ParallelPlanFlag                 = "parallel-plan"
-	ParallelApplyFlag                = "parallel-apply"
-	AutoplanModules                  = "autoplan-modules"
-	AutoplanModulesFromProjects      = "autoplan-modules-from-projects"
-	AutoplanFileListFlag             = "autoplan-file-list"
-	BitbucketApiUserFlag             = "bitbucket-api-user"
-	BitbucketBaseURLFlag             = "bitbucket-base-url"
-	BitbucketTokenFlag               = "bitbucket-token"
-	BitbucketUserFlag                = "bitbucket-user"
-	BitbucketWebhookSecretFlag       = "bitbucket-webhook-secret"
-	CheckoutDepthFlag                = "checkout-depth"
-	CheckoutStrategyFlag             = "checkout-strategy"
-	ConfigFlag                       = "config"
-	DataDirFlag                      = "data-dir"
-	DefaultTFDistributionFlag        = "default-tf-distribution"
-	DefaultTFVersionFlag             = "default-tf-version"
-	DisableApplyAllFlag              = "disable-apply-all"
-	DisableAutoplanFlag              = "disable-autoplan"
-	DisableAutoplanLabelFlag         = "disable-autoplan-label"
-	DisableAutomergeLabelFlag        = "disable-automerge-label"
-	DisableMarkdownFoldingFlag       = "disable-markdown-folding"
-	DisableRepoLockingFlag           = "disable-repo-locking"
-	DisableGlobalApplyLockFlag       = "disable-global-apply-lock"
-	DisableUnlockLabelFlag           = "disable-unlock-label"
-	DiscardApprovalOnPlanFlag        = "discard-approval-on-plan"
-	EmojiReaction                    = "emoji-reaction"
-	EnableDiffMarkdownFormat         = "enable-diff-markdown-format"
-	EnablePolicyChecksFlag           = "enable-policy-checks"
-	EnableRegExpCmdFlag              = "enable-regexp-cmd"
-	EnableProfilingAPI               = "enable-profiling-api"
-	ExecutableName                   = "executable-name"
-	ExperimentsFlag                  = "experiments"
-	FailOnPreWorkflowHookError       = "fail-on-pre-workflow-hook-error"
-	HideUnchangedPlanComments        = "hide-unchanged-plan-comments"
-	GHHostnameFlag                   = "gh-hostname"
-	GHTeamAllowlistFlag              = "gh-team-allowlist"
-	GHTokenFlag                      = "gh-token"
-	GHTokenFileFlag                  = "gh-token-file" // nolint: gosec
-	GHUserFlag                       = "gh-user"
-	GHAppIDFlag                      = "gh-app-id"
-	GHAppKeyFlag                     = "gh-app-key"
-	GHAppKeyFileFlag                 = "gh-app-key-file"
-	GHAppSlugFlag                    = "gh-app-slug"
-	GHAppInstallationIDFlag          = "gh-app-installation-id"
-	GHOrganizationFlag               = "gh-org"
-	GHWebhookSecretFlag              = "gh-webhook-secret"               // nolint: gosec
-	GHAllowMergeableBypassApply      = "gh-allow-mergeable-bypass-apply" // nolint: gosec
-	GiteaBaseURLFlag                 = "gitea-base-url"
-	GiteaTokenFlag                   = "gitea-token"
-	GiteaUserFlag                    = "gitea-user"
-	GiteaWebhookSecretFlag           = "gitea-webhook-secret" // nolint: gosec
-	GiteaPageSizeFlag                = "gitea-page-size"
-	GitlabGroupAllowlistFlag         = "gitlab-group-allowlist"
-	GitlabHostnameFlag               = "gitlab-hostname"
-	GitlabTokenFlag                  = "gitlab-token"
-	GitlabUserFlag                   = "gitlab-user"
-	GitlabWebhookSecretFlag          = "gitlab-webhook-secret" // nolint: gosec
-	GitlabStatusRetryEnabledFlag     = "gitlab-status-retry-enabled"
-	IncludeGitUntrackedFiles         = "include-git-untracked-files"
-	APISecretFlag                    = "api-secret"
-	HidePrevPlanComments             = "hide-prev-plan-comments"
-	QuietPolicyChecks                = "quiet-policy-checks"
-	LockingDBType                    = "locking-db-type"
-	LogLevelFlag                     = "log-level"
-	MarkdownTemplateOverridesDirFlag = "markdown-template-overrides-dir"
-	MaxCommentsPerCommand            = "max-comments-per-command"
-	ParallelPoolSize                 = "parallel-pool-size"
-	SharePlanDirFlag                 = "share-plan-dir"
-	PendingApplyStatusFlag           = "pending-apply-status"
-	StatsNamespace                   = "stats-namespace"
-	AllowDraftPRs                    = "allow-draft-prs"
-	EnableExternalStoresFlag         = "enable-external-stores"
-	PortFlag                         = "port"
-	RedisDB                          = "redis-db"
-	RedisHost                        = "redis-host"
-	RedisPassword                    = "redis-password"
-	RedisPort                        = "redis-port"
-	RedisTLSEnabled                  = "redis-tls-enabled"
-	RedisInsecureSkipVerify          = "redis-insecure-skip-verify"
-	RedisUsername                    = "redis-username"
-	RedisClusterAddresses            = "redis-cluster-addresses"
-	RepoConfigFlag                   = "repo-config"
-	RepoConfigJSONFlag               = "repo-config-json"
-	RepoAllowlistFlag                = "repo-allowlist"
-	SilenceNoProjectsFlag            = "silence-no-projects"
-	SilenceForkPRErrorsFlag          = "silence-fork-pr-errors"
-	SilenceVCSStatusNoPlans          = "silence-vcs-status-no-plans"
-	SilenceVCSStatusNoProjectsFlag   = "silence-vcs-status-no-projects"
-	SilenceAllowlistErrorsFlag       = "silence-allowlist-errors"
-	SkipCloneNoChanges               = "skip-clone-no-changes"
-	SlackTokenFlag                   = "slack-token"
-	SSLCertFileFlag                  = "ssl-cert-file"
-	SSLKeyFileFlag                   = "ssl-key-file"
-	RestrictFileList                 = "restrict-file-list"
-	TFDistributionFlag               = "tf-distribution" // deprecated for DefaultTFDistributionFlag
-	TFDownloadFlag                   = "tf-download"
-	TFDownloadURLFlag                = "tf-download-url"
-	UseTFPluginCache                 = "use-tf-plugin-cache"
-	VarFileAllowlistFlag             = "var-file-allowlist"
-	VCSStatusName                    = "vcs-status-name"
-	IgnoreVCSStatusNames             = "ignore-vcs-status-names"
-	LanguageFlag                     = "language"
-	LanguageConfigFileFlag           = "language-config-file"
-	TFEHostnameFlag                  = "tfe-hostname"
-	TFELocalExecutionModeFlag        = "tfe-local-execution-mode"
-	TFETokenFlag                     = "tfe-token"
-	WriteGitCredsFlag                = "write-git-creds" // nolint: gosec
-	WebhookHttpHeaders               = "webhook-http-headers"
-	WebBasicAuthFlag                 = "web-basic-auth"
-	WebUsernameFlag                  = "web-username"
-	WebPasswordFlag                  = "web-password"
-	EnableDriftDetectionFlag         = "enable-drift-detection"
-	EnableDriftRemediationFlag       = "enable-drift-remediation"
-	WebsocketCheckOrigin             = "websocket-check-origin"
-	VerifiedHumanUsersFlag           = "verified-human-users"
-	VerifiedHumanAdminsFlag          = "verified-human-admins"
-	VerifiedHumanALBARNFlag          = "verified-human-alb-arn"
+	ADWebhookPasswordFlag               = "azuredevops-webhook-password" // nolint: gosec
+	ADWebhookUserFlag                   = "azuredevops-webhook-user"
+	ADTokenFlag                         = "azuredevops-token" // nolint: gosec
+	ADUserFlag                          = "azuredevops-user"
+	ADHostnameFlag                      = "azuredevops-hostname"
+	AllowCommandsFlag                   = "allow-commands"
+	BlockedExtraArgsFlag                = "blocked-extra-args"
+	AllowForkPRsFlag                    = "allow-fork-prs"
+	AtlantisURLFlag                     = "atlantis-url"
+	AutoDiscoverModeFlag                = "autodiscover-mode"
+	AutomergeFlag                       = "automerge"
+	AutomergeMethodFlag                 = "automerge-method"
+	ParallelPlanFlag                    = "parallel-plan"
+	ParallelApplyFlag                   = "parallel-apply"
+	AutoplanModules                     = "autoplan-modules"
+	AutoplanModulesFromProjects         = "autoplan-modules-from-projects"
+	AutoplanFileListFlag                = "autoplan-file-list"
+	BitbucketApiUserFlag                = "bitbucket-api-user"
+	BitbucketBaseURLFlag                = "bitbucket-base-url"
+	BitbucketTokenFlag                  = "bitbucket-token"
+	BitbucketUserFlag                   = "bitbucket-user"
+	BitbucketWebhookSecretFlag          = "bitbucket-webhook-secret"
+	CheckoutDepthFlag                   = "checkout-depth"
+	CheckoutStrategyFlag                = "checkout-strategy"
+	ConfigFlag                          = "config"
+	DataDirFlag                         = "data-dir"
+	DefaultTFDistributionFlag           = "default-tf-distribution"
+	DefaultTFVersionFlag                = "default-tf-version"
+	DisableApplyAllFlag                 = "disable-apply-all"
+	DisableAutoplanFlag                 = "disable-autoplan"
+	DisableAutoplanLabelFlag            = "disable-autoplan-label"
+	DisableAutomergeLabelFlag           = "disable-automerge-label"
+	DisableMarkdownFoldingFlag          = "disable-markdown-folding"
+	DisableRepoLockingFlag              = "disable-repo-locking"
+	DisableGlobalApplyLockFlag          = "disable-global-apply-lock"
+	DisableUnlockLabelFlag              = "disable-unlock-label"
+	DiscardApprovalOnPlanFlag           = "discard-approval-on-plan"
+	EmojiReaction                       = "emoji-reaction"
+	EnableDiffMarkdownFormat            = "enable-diff-markdown-format"
+	EnablePolicyChecksFlag              = "enable-policy-checks"
+	EnableRegExpCmdFlag                 = "enable-regexp-cmd"
+	EnableProfilingAPI                  = "enable-profiling-api"
+	ExecutableName                      = "executable-name"
+	ExperimentsFlag                     = "experiments"
+	FailOnPreWorkflowHookError          = "fail-on-pre-workflow-hook-error"
+	HideUnchangedPlanComments           = "hide-unchanged-plan-comments"
+	GHHostnameFlag                      = "gh-hostname"
+	GHTeamAllowlistFlag                 = "gh-team-allowlist"
+	GHTokenFlag                         = "gh-token"
+	GHTokenFileFlag                     = "gh-token-file" // nolint: gosec
+	GHUserFlag                          = "gh-user"
+	GHAppIDFlag                         = "gh-app-id"
+	GHAppKeyFlag                        = "gh-app-key"
+	GHAppKeyFileFlag                    = "gh-app-key-file"
+	GHAppSlugFlag                       = "gh-app-slug"
+	GHAppInstallationIDFlag             = "gh-app-installation-id"
+	GHOrganizationFlag                  = "gh-org"
+	GHWebhookSecretFlag                 = "gh-webhook-secret"               // nolint: gosec
+	GHAllowMergeableBypassApply         = "gh-allow-mergeable-bypass-apply" // nolint: gosec
+	GiteaBaseURLFlag                    = "gitea-base-url"
+	GiteaTokenFlag                      = "gitea-token"
+	GiteaUserFlag                       = "gitea-user"
+	GiteaWebhookSecretFlag              = "gitea-webhook-secret" // nolint: gosec
+	GiteaPageSizeFlag                   = "gitea-page-size"
+	GitlabGroupAllowlistFlag            = "gitlab-group-allowlist"
+	GitlabHostnameFlag                  = "gitlab-hostname"
+	GitlabTokenFlag                     = "gitlab-token"
+	GitlabUserFlag                      = "gitlab-user"
+	GitlabWebhookSecretFlag             = "gitlab-webhook-secret" // nolint: gosec
+	GitlabStatusRetryEnabledFlag        = "gitlab-status-retry-enabled"
+	IncludeGitUntrackedFiles            = "include-git-untracked-files"
+	APISecretFlag                       = "api-secret"
+	HidePrevPlanComments                = "hide-prev-plan-comments"
+	QuietPolicyChecks                   = "quiet-policy-checks"
+	LockingDBType                       = "locking-db-type"
+	LogLevelFlag                        = "log-level"
+	MarkdownTemplateOverridesDirFlag    = "markdown-template-overrides-dir"
+	MaxCommentsPerCommand               = "max-comments-per-command"
+	ParallelPoolSize                    = "parallel-pool-size"
+	SharePlanDirFlag                    = "share-plan-dir"
+	PendingApplyStatusFlag              = "pending-apply-status"
+	StatsNamespace                      = "stats-namespace"
+	AllowDraftPRs                       = "allow-draft-prs"
+	EnableExternalStoresFlag            = "enable-external-stores"
+	PortFlag                            = "port"
+	RedisDB                             = "redis-db"
+	RedisHost                           = "redis-host"
+	RedisPassword                       = "redis-password"
+	RedisPort                           = "redis-port"
+	RedisTLSEnabled                     = "redis-tls-enabled"
+	RedisInsecureSkipVerify             = "redis-insecure-skip-verify"
+	RedisUsername                       = "redis-username"
+	RedisClusterAddresses               = "redis-cluster-addresses"
+	RepoConfigFlag                      = "repo-config"
+	RepoConfigJSONFlag                  = "repo-config-json"
+	RepoAllowlistFlag                   = "repo-allowlist"
+	SilenceNoProjectsFlag               = "silence-no-projects"
+	SilenceForkPRErrorsFlag             = "silence-fork-pr-errors"
+	SilenceVCSStatusNoPlans             = "silence-vcs-status-no-plans"
+	SilenceVCSStatusNoProjectsFlag      = "silence-vcs-status-no-projects"
+	SilenceAllowlistErrorsFlag          = "silence-allowlist-errors"
+	SkipCloneNoChanges                  = "skip-clone-no-changes"
+	SlackTokenFlag                      = "slack-token"
+	SSLCertFileFlag                     = "ssl-cert-file"
+	SSLKeyFileFlag                      = "ssl-key-file"
+	RestrictFileList                    = "restrict-file-list"
+	TFDistributionFlag                  = "tf-distribution" // deprecated for DefaultTFDistributionFlag
+	TFDownloadFlag                      = "tf-download"
+	TFDownloadURLFlag                   = "tf-download-url"
+	UseTFPluginCache                    = "use-tf-plugin-cache"
+	VarFileAllowlistFlag                = "var-file-allowlist"
+	VCSStatusName                       = "vcs-status-name"
+	IgnoreVCSStatusNames                = "ignore-vcs-status-names"
+	LanguageFlag                        = "language"
+	LanguageConfigFileFlag              = "language-config-file"
+	TFEHostnameFlag                     = "tfe-hostname"
+	TFELocalExecutionModeFlag           = "tfe-local-execution-mode"
+	TFETokenFlag                        = "tfe-token"
+	WriteGitCredsFlag                   = "write-git-creds" // nolint: gosec
+	WebhookHttpHeaders                  = "webhook-http-headers"
+	WebBasicAuthFlag                    = "web-basic-auth"
+	WebUsernameFlag                     = "web-username"
+	WebPasswordFlag                     = "web-password"
+	EnableDriftDetectionFlag            = "enable-drift-detection"
+	EnableDriftRemediationFlag          = "enable-drift-remediation"
+	WebsocketCheckOrigin                = "websocket-check-origin"
+	VerifiedHumanGitHubClientIDFlag     = "verified-human-github-client-id"
+	VerifiedHumanGitHubClientSecretFlag = "verified-human-github-client-secret" // nolint: gosec
+	VerifiedHumanALBARNFlag             = "verified-human-alb-arn"
 
 	// NOTE: Must manually set these as defaults in the setDefaults function.
 	DefaultADBasicUser                  = ""
@@ -534,15 +534,16 @@ var stringFlags = map[string]stringFlag{
 			" For example: `{\"Authorization\":\"Bearer some-token\",\"X-Custom-Header\":[\"value1\",\"value2\"]}`.",
 		defaultValue: "",
 	},
-	VerifiedHumanUsersFlag: {
-		description: "Comma-separated email:github-login pairs of people who may apply merged changes with a security key." +
-			" Setting it turns off applies from comments and needs --" + VerifiedHumanALBARNFlag + ".",
+	VerifiedHumanGitHubClientIDFlag: {
+		description: "Client ID of the GitHub App or OAuth app that people sign in with to link their GitHub login to their passkeys." +
+			" Setting it turns on passkey applies: comments no longer apply, and each pull request is applied and merged from its Atlantis apply page." +
+			" Needs --" + VerifiedHumanGitHubClientSecretFlag + " and --" + VerifiedHumanALBARNFlag + ".",
 	},
-	VerifiedHumanAdminsFlag: {
-		description: "Comma-separated emails that may activate anyone's security key for verified_human applies.",
+	VerifiedHumanGitHubClientSecretFlag: {
+		description: "Client secret of the GitHub app named by --" + VerifiedHumanGitHubClientIDFlag + ".",
 	},
 	VerifiedHumanALBARNFlag: {
-		description: "ARN of the AWS Application Load Balancer whose OIDC sign-in names the user on key approval pages.",
+		description: "ARN of the AWS Application Load Balancer whose OIDC sign-in names the user on the passkey apply pages.",
 	},
 	WebUsernameFlag: {
 		description:  "Username used for Web Basic Authentication on Atlantis HTTP Middleware",
@@ -1108,8 +1109,8 @@ func (s *ServerCmd) validate(userConfig server.UserConfig) error {
 	if err := userConfig.ValidateExperiments(); err != nil {
 		return err
 	}
-	if userConfig.VerifiedHumanUsers != "" && userConfig.VerifiedHumanALBARN == "" {
-		return fmt.Errorf("--%s requires --%s", VerifiedHumanUsersFlag, VerifiedHumanALBARNFlag)
+	if userConfig.VerifiedHumanGitHubClientID != "" && (userConfig.VerifiedHumanGitHubClientSecret == "" || userConfig.VerifiedHumanALBARN == "") {
+		return fmt.Errorf("--%s requires --%s and --%s", VerifiedHumanGitHubClientIDFlag, VerifiedHumanGitHubClientSecretFlag, VerifiedHumanALBARNFlag)
 	}
 	userConfig.LogLevel = strings.ToLower(userConfig.LogLevel)
 	if !isValidLogLevel(userConfig.LogLevel) {

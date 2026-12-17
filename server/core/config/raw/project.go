@@ -23,9 +23,9 @@ const (
 	ApprovedRequirement   = "approved"
 	MergeableRequirement  = "mergeable"
 	UnDivergedRequirement = "undiverged"
-	// VerifiedHumanRequirement makes every apply wait until the commenter
-	// approves the exact plans with a WebAuthn passkey or security key. It is
-	// only valid as an apply requirement.
+	// VerifiedHumanRequirement lets a project apply only from the
+	// verified-human apply page, with plans a person approved with a passkey.
+	// It is only valid as an apply requirement.
 	VerifiedHumanRequirement = "verified_human"
 )
 

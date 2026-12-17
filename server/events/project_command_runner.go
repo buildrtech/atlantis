@@ -1034,12 +1034,12 @@ func (p *DefaultProjectCommandRunner) doApply(ctx command.ProjectContext) (apply
 		}
 	}
 
-	// The key approval names a plan hash. The apply step refuses any file
+	// The passkey approval names a plan hash. The apply step refuses any file
 	// whose hash differs from ExpectedPlanHash, so requiring the two hashes to
 	// match ties the key tap to the bytes Terraform applies.
 	if ctx.CommandName == command.Apply && slices.Contains(ctx.ApplyRequirements, raw.VerifiedHumanRequirement) &&
 		(ctx.ExpectedPlanHash == "" || ctx.ExpectedPlanHash != ctx.VerifiedHumanPlanHash) {
-		return "", "", "The plan approved with a security key is not the plan Atlantis would apply. Plan again on the Atlantis apply page and approve the new plan.", nil
+		return "", "", "The plan approved with a passkey is not the plan Atlantis would apply. Approve the current plans on the Atlantis apply page.", nil
 	}
 
 	if p.ApplyPlanValidator != nil {
