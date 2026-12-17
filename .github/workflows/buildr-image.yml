@@ -1,0 +1,38 @@
+# Builds buildrtech/atlantis's image for tags such as v0.50.0-vh.3 and pushes
+# it to ghcr.io/buildrtech/atlantis. It uses only shell steps, so it runs under
+# an organization policy that doesn't allow third-party actions.
+name: buildr-image
+
+on:
+  push:
+    tags:
+      - 'v*-vh.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the tag
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+      - name: Build and push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY}:${GITHUB_REF_NAME}"
+          echo "${TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          docker buildx build --push --platform linux/amd64 --target alpine \
+            --build-arg ATLANTIS_VERSION="${GITHUB_REF_NAME}" \
+            --build-arg ATLANTIS_COMMIT="${GITHUB_SHA::7}" \
+            --build-arg ATLANTIS_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -t "${image}" .
+          echo "Pushed ${image}" >> "${GITHUB_STEP_SUMMARY}"
