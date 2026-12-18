@@ -5146,3 +5146,28 @@ Ran Plan for 3 projects:
 		})
 	}
 }
+
+// With passkey applies on, plan comments link to the pull request's apply
+// page instead of telling people to comment `atlantis apply`.
+func TestRenderPlanLinksVerifiedHumanApplyPage(t *testing.T) {
+	r := events.NewMarkdownRenderer(false, false, false, false, false, false, "", "atlantis", false, false)
+	r.VerifiedHumanApplyURL = func(repo string, num int) string {
+		return fmt.Sprintf("https://atlantis.example.com/verified-human/apply/%s/%d", repo, num)
+	}
+	ctx := &command.Context{
+		Log:  logging.NewNoopLogger(t).WithHistory(),
+		Pull: models.PullRequest{Num: 7, BaseRepo: models.Repo{FullName: "owner/repo", VCSHost: models.VCSHost{Type: models.Github}}},
+	}
+	plan := func(dir string) command.ProjectResult {
+		return command.ProjectResult{Workspace: "default", RepoRelDir: dir, ProjectCommandOutput: command.ProjectCommandOutput{PlanSuccess: &models.PlanSuccess{
+			TerraformOutput: "terraform-output", LockURL: "lock-url", RePlanCmd: "atlantis plan -d " + dir, ApplyCmd: "atlantis apply -d " + dir,
+		}}}
+	}
+	for _, results := range [][]command.ProjectResult{{plan("a")}, {plan("a"), plan("b")}} {
+		s := r.Render(ctx, command.Result{ProjectResults: results}, &events.CommentCommand{Name: command.Plan})
+		Assert(t, !strings.Contains(s, "atlantis apply"), "comment still says to comment atlantis apply:\n%s", s)
+		Assert(t, strings.Contains(s, "[Atlantis apply page](https://atlantis.example.com/verified-human/apply/owner/repo/7)"), "comment has no apply page link:\n%s", s)
+	}
+	s := r.Render(ctx, command.Result{ProjectResults: []command.ProjectResult{plan("a")}}, &events.CommentCommand{Name: command.Unlock})
+	Assert(t, !strings.Contains(s, "apply page"), "an unlock comment linked the apply page:\n%s", s)
+}

@@ -1179,6 +1179,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 			return nil, err
 		}
 		applyCommandRunner.VerifiedHumanApplyURL = verifiedHuman.ApplyPageURL
+		markdownRenderer.VerifiedHumanApplyURL = verifiedHuman.ApplyPageURL
 		applyCommandRunner.VerifiedHumanMergeable = verifiedHumanMergeable
 	}
 

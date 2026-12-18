@@ -51,6 +51,10 @@ type MarkdownRenderer struct {
 	hideUnchangedPlanComments bool
 	quietPolicyChecks         bool
 	translator                *i18n.Translator
+	// VerifiedHumanApplyURL, when set, replaces the apply instructions in
+	// plan and policy check comments with a link to the pull request's
+	// passkey apply page, since comments can't apply.
+	VerifiedHumanApplyURL func(repo string, pullNum int) string
 }
 
 // commonData is data that all responses have.
@@ -214,8 +218,8 @@ func (m *MarkdownRenderer) Render(ctx *command.Context, res command.Result, cmd 
 		Verbose:                   cmd.IsVerbose(),
 		Log:                       ctx.Log.GetHistory(),
 		PlansDeleted:              res.PlansDeleted,
-		DisableApplyAll:           m.disableApplyAll || m.disableApply,
-		DisableApply:              m.disableApply,
+		DisableApplyAll:           m.disableApplyAll || m.disableApply || m.VerifiedHumanApplyURL != nil,
+		DisableApply:              m.disableApply || m.VerifiedHumanApplyURL != nil,
 		DisableRepoLocking:        m.disableRepoLocking,
 		EnableDiffMarkdownFormat:  m.enableDiffMarkdownFormat,
 		ExecutableName:            m.executableName,
@@ -232,7 +236,21 @@ func (m *MarkdownRenderer) Render(ctx *command.Context, res command.Result, cmd 
 	if res.Failure != "" {
 		return m.renderTemplateTrimSpace(templates.Lookup("failureWithLog"), failureData{res.Failure, "", common})
 	}
-	return m.renderProjectResults(ctx, res.ProjectResults, common)
+	out := m.renderProjectResults(ctx, res.ProjectResults, common)
+	if m.VerifiedHumanApplyURL != nil && (cmd.CommandName() == command.Plan || cmd.CommandName() == command.PolicyCheck) && hasPlan(res.ProjectResults) {
+		out += fmt.Sprintf("\n\n---\n:key: **To apply and merge this %s**, open its [Atlantis apply page](%s) and confirm with your passkey.",
+			vcsRequestType, m.VerifiedHumanApplyURL(ctx.Pull.BaseRepo.FullName, ctx.Pull.Num))
+	}
+	return out
+}
+
+func hasPlan(results []command.ProjectResult) bool {
+	for _, r := range results {
+		if r.PlanSuccess != nil || r.PolicyCheckResults != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *MarkdownRenderer) renderProjectResults(ctx *command.Context, results []command.ProjectResult, common commonData) string {
