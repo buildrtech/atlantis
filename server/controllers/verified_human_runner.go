@@ -61,7 +61,12 @@ func (v *VerifiedHumanRunner) Pull(repo string, num int) (verifiedhuman.Pull, er
 	}
 	if status != nil {
 		for _, p := range status.Projects {
-			pending := p.PlanHash != "" && (p.Status == models.PlannedPlanStatus || p.Status == models.PassedPolicyCheckStatus || p.Status == models.ErroredApplyStatus)
+			// Apply runs a no-changes plan too, so the approval must sign it
+			// like any other, or that project fails the verified_human
+			// requirement and the pull request never merges.
+			applies := p.Status == models.PlannedPlanStatus || p.Status == models.PlannedNoChangesPlanStatus ||
+				p.Status == models.PassedPolicyCheckStatus || p.Status == models.ErroredApplyStatus
+			pending := p.PlanHash != "" && applies
 			out.Projects = append(out.Projects, verifiedhuman.Project{
 				ProjectName: p.ProjectName, RepoRelDir: p.RepoRelDir, Workspace: p.Workspace,
 				Status: p.Status.String(), PlanHash: p.PlanHash, Summary: p.PlanSummary, Pending: pending,
@@ -69,7 +74,7 @@ func (v *VerifiedHumanRunner) Pull(repo string, num int) (verifiedhuman.Pull, er
 			if out.Blocker == "" && p.Status == models.ErroredPlanStatus {
 				out.Blocker = fmt.Sprintf("the plan of %s failed; fix it and push", p.RepoRelDir)
 			}
-			if out.Blocker == "" && p.Status == models.PlannedPlanStatus && p.PlanHash == "" {
+			if out.Blocker == "" && (p.Status == models.PlannedPlanStatus || p.Status == models.PlannedNoChangesPlanStatus) && p.PlanHash == "" {
 				out.Blocker = fmt.Sprintf("the plan of %s has no recorded hash; comment \"atlantis plan\"", p.RepoRelDir)
 			}
 		}
