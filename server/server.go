@@ -185,6 +185,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 
 	var supportedVCSHosts []models.VCSHostType
 	var githubClient github.IGithubClient
+	var verifiedHumanMergeable func(logging.SimpleLogging, models.PullRequest) (bool, error)
 	var githubAppEnabled bool
 	var githubConfig github.Config
 	var githubCredentials github.Credentials
@@ -274,6 +275,9 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 		}
 
 		githubClient = github.NewInstrumentedGithubClient(rawGithubClient, statsScope, logger)
+		verifiedHumanMergeable = func(logger logging.SimpleLogging, pull models.PullRequest) (bool, error) {
+			return rawGithubClient.PullIsMergeableExceptReviews(logger, pull.BaseRepo, pull.Num, userConfig.VCSStatusName, strings.Split(userConfig.IgnoreVCSStatusNames, ","))
+		}
 	}
 	if userConfig.GitlabUser != "" {
 		supportedVCSHosts = append(supportedVCSHosts, models.Gitlab)
@@ -1175,6 +1179,7 @@ func NewServer(userConfig UserConfig, config Config) (*Server, error) {
 			return nil, err
 		}
 		applyCommandRunner.VerifiedHumanApplyURL = verifiedHuman.ApplyPageURL
+		applyCommandRunner.VerifiedHumanMergeable = verifiedHumanMergeable
 	}
 
 	server := &Server{

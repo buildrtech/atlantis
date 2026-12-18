@@ -156,6 +156,10 @@ func TestApplyCommandRunner_VerifiedHumanApprovalBindsHeadAndPlans(t *testing.T)
 			})
 			applyCommandRunner.VerifiedHumanApplyURL = func(string, int) string { return "https://atlantis.example.com/apply" }
 			defer func() { applyCommandRunner.VerifiedHumanApplyURL = nil }()
+			// GitHub reports the pull request blocked only for want of a
+			// review, which the passkey approval stands in for.
+			applyCommandRunner.VerifiedHumanMergeable = func(logging.SimpleLogging, models.PullRequest) (bool, error) { return true, nil }
+			defer func() { applyCommandRunner.VerifiedHumanMergeable = nil }()
 			ctx := &command.Context{
 				User:     testdata.User,
 				Log:      logging.NewNoopLogger(t),
@@ -190,6 +194,7 @@ func TestApplyCommandRunner_VerifiedHumanApprovalBindsHeadAndPlans(t *testing.T)
 				return
 			}
 			Equals(t, map[string]string{"prod": "hash-prod", "dns": ""}, got)
+			Assert(t, ctx.PullRequestStatus.MergeableStatus.IsMergeable, "expected the passkey approval to stand in for the review")
 		})
 	}
 }

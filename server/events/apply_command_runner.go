@@ -13,6 +13,7 @@ import (
 	"github.com/runatlantis/atlantis/server/events/command"
 	"github.com/runatlantis/atlantis/server/events/models"
 	"github.com/runatlantis/atlantis/server/events/vcs"
+	"github.com/runatlantis/atlantis/server/logging"
 )
 
 func NewApplyCommandRunner(
@@ -86,6 +87,11 @@ type ApplyCommandRunner struct {
 	// where a passkey approves its plans. Only an apply that carries that
 	// approval runs.
 	VerifiedHumanApplyURL func(repo string, pullNum int) string
+	// VerifiedHumanMergeable reports whether a pull request could merge if
+	// its review requirements were met. A passkey-approved apply counts as
+	// the review, so the mergeable requirement uses this when GitHub reports
+	// the pull request blocked.
+	VerifiedHumanMergeable func(logger logging.SimpleLogging, pull models.PullRequest) (bool, error)
 }
 
 func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
@@ -199,6 +205,14 @@ func (a *ApplyCommandRunner) Run(ctx *command.Context, cmd *CommentCommand) {
 		// only if they rely on the mergeability requirement.
 		// All PullRequestStatus fields are set to false by default when error.
 		ctx.Log.Warn("unable to get pull request status: %s. Continuing with mergeable and approved assumed false", err)
+	}
+	if cmd.VerifiedHuman != nil && !ctx.PullRequestStatus.MergeableStatus.IsMergeable && a.VerifiedHumanMergeable != nil {
+		ok, err := a.VerifiedHumanMergeable(ctx.Log, pull)
+		if err != nil {
+			ctx.Log.Warn("unable to check mergeability apart from reviews: %s", err)
+		} else if ok {
+			ctx.PullRequestStatus.MergeableStatus = models.MergeableStatus{IsMergeable: true}
+		}
 	}
 	projectCmds, projectCmdsErr = a.prjCmdBuilder.BuildApplyCommands(ctx, cmd)
 	if MarkCommandSkippedIfIgnoredTargetedDir(ctx, cmd.CommandName(), projectCmdsErr) {

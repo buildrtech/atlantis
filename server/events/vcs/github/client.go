@@ -898,6 +898,31 @@ func (g *Client) ExpectedWorkflowPassed(expectedWorkflow WorkflowFileReference, 
 
 // IsMergeableMinusApply checks review decision (which takes into account CODEOWNERS) and required checks for PR (excluding the atlantis apply check).
 func (g *Client) IsMergeableMinusApply(logger logging.SimpleLogging, repo models.Repo, pull *github.PullRequest, vcsstatusname string, ignoreVCSStatusNames []string) (bool, error) {
+	return g.isMergeableMinusApply(logger, repo, pull, vcsstatusname, ignoreVCSStatusNames, false)
+}
+
+// PullIsMergeableExceptReviews reports whether a pull request could merge
+// if its review requirements were met: it isn't a draft, and every required
+// check other than Atlantis's apply check passes. A passkey approval on the
+// verified-human apply page stands in for the review.
+func (g *Client) PullIsMergeableExceptReviews(logger logging.SimpleLogging, repo models.Repo, num int, vcsstatusname string, ignoreVCSStatusNames []string) (bool, error) {
+	pull, err := g.GetPullRequest(logger, repo, num)
+	if err != nil {
+		return false, fmt.Errorf("getting pull request: %w", err)
+	}
+	if pull.GetDraft() {
+		return false, nil
+	}
+	switch pull.GetMergeableState() {
+	case "clean", "unstable", "has_hooks":
+		return true, nil
+	case "blocked":
+		return g.isMergeableMinusApply(logger, repo, pull, vcsstatusname, ignoreVCSStatusNames, true)
+	}
+	return false, nil
+}
+
+func (g *Client) isMergeableMinusApply(logger logging.SimpleLogging, repo models.Repo, pull *github.PullRequest, vcsstatusname string, ignoreVCSStatusNames []string, skipReviews bool) (bool, error) {
 	if pull.Number == nil {
 		return false, errors.New("pull request number is nil")
 	}
@@ -911,11 +936,11 @@ func (g *Client) IsMergeableMinusApply(logger logging.SimpleLogging, repo models
 	// reviewDecision covers CODEOWNERS and classic branch protection review requirements.
 	// Empty/null means GitHub rulesets may be enforcing reviews via required_reviewers
 	// instead — check that separately via pendingRequiredReviewerApproval.
-	if reviewDecision != "APPROVED" && len(reviewDecision) != 0 {
+	if !skipReviews && reviewDecision != "APPROVED" && len(reviewDecision) != 0 {
 		logger.Debug("%s: Review Decision: %s", notMergeablePrefix, reviewDecision)
 		return false, nil
 	}
-	if pendingRequiredReviewerApproval {
+	if !skipReviews && pendingRequiredReviewerApproval {
 		logger.Debug("%s: Pending required reviewer approval from ruleset", notMergeablePrefix)
 		return false, nil
 	}
