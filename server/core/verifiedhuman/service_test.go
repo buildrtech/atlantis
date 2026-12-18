@@ -495,3 +495,22 @@ func TestChallengeBindsThePlans(t *testing.T) {
 		}
 	}
 }
+
+func TestMergedPullShowsWhetherEverythingApplied(t *testing.T) {
+	h := newHarness(t)
+	h.runner.pull.Open, h.runner.pull.Merged = false, true
+	h.runner.pull.Blocker = "this pull request is already merged"
+	h.runner.pull.Projects = h.runner.pull.Projects[:2]
+
+	// forge-prod is still planned: merged on GitHub before Atlantis applied it.
+	_, page := h.get("matt@buildr.com", pullPath)
+	if !strings.Contains(page, "Merged before every project applied") || strings.Contains(page, "Applied and merged") {
+		t.Fatalf("a merge that skipped an apply doesn't say so:\n%s", page)
+	}
+
+	h.runner.pull.Projects[0].Status, h.runner.pull.Projects[0].Pending = "applied", false
+	_, page = h.get("matt@buildr.com", pullPath)
+	if !strings.Contains(page, "Applied and merged.") || strings.Contains(page, "Not ready") {
+		t.Fatalf("an applied and merged pull request isn't shown as done:\n%s", page)
+	}
+}

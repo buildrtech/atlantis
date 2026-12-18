@@ -147,13 +147,19 @@ type pullView struct {
 	Pending  int
 	Applying string
 	Error    string
+	// AllApplied is true when every project applied, as after a passkey
+	// apply that merged the pull request.
+	AllApplied bool
 }
 
 func (s *Service) view(p Pull) pullView {
-	v := pullView{Pull: p, Path: applyPath(p.Repo, p.Num)}
+	v := pullView{Pull: p, Path: applyPath(p.Repo, p.Num), AllApplied: len(p.Projects) > 0}
 	for _, proj := range p.Projects {
 		if proj.Pending {
 			v.Pending++
+		}
+		if proj.Status != "applied" {
+			v.AllApplied = false
 		}
 	}
 	s.mu.Lock()
@@ -328,6 +334,8 @@ async function run(btn, work) {
 {{range .P.Projects}}<tr><td>{{.Name}}<br><small>{{.RepoRelDir}} · {{.Workspace}}</small></td><td>{{.Status}}</td><td>{{.Summary}}</td><td>{{if .PlanHash}}<code>{{short .PlanHash}}</code>{{end}}</td></tr>{{end}}
 </table></div>
 {{if .P.Applying}}<p class="ok">@{{.P.Applying}} is applying this pull request. Atlantis merges it once every project applies.</p>
+{{else if and .P.Merged .P.AllApplied}}<p class="ok">Applied and merged.</p>
+{{else if .P.Merged}}<p class="warn">Merged before every project applied. Atlantis can't apply a merged pull request; apply what's left from a new one.</p>
 {{else if .P.Blocker}}<p class="warn">Not ready to apply: {{.P.Blocker}}.</p>
 {{else if not .MayApply}}<p class="warn">You're signed in as {{.Email}} and can't apply: {{.Why}}.</p>
 {{else if not .HasKey}}<p class="warn">You need a passkey to apply. <a href="/verified-human/keys">Add one</a>.</p>
@@ -335,7 +343,7 @@ async function run(btn, work) {
 <p>Your passkey signs these {{.P.Pending}} plan{{if ne .P.Pending 1}}s{{end}} at <code>{{short .P.HeadCommit}}</code>. Atlantis applies exactly them, then merges the pull request. A new push cancels the approval.</p>
 <button id="apply">Apply and merge with passkey</button>
 {{end}}
-{{if .P.Error}}<p class="err">The last apply failed: {{.P.Error}}</p>{{end}}
+{{if and .P.Error (not .P.Merged)}}<p class="err">The last apply failed: {{.P.Error}}</p>{{end}}
 <div id="status"></div>
 <p><small>Full plans and apply output are in the <a href="{{.P.URL}}">pull request's comments</a>.</small></p>
 {{template "script"}}
